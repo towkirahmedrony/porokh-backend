@@ -101,6 +101,28 @@ const stableStringify = (value: unknown): string => {
   return JSON.stringify(value);
 };
 
+/**
+ * The hash predates the canonical `is_correct` flag. Map that spelling back
+ * to the stored `isCorrect` shape so identical content keeps its old hash and
+ * dedupe/upsert by content_hash keeps working after the option fix.
+ */
+const optionsForHash = (value: unknown): unknown => {
+  if (!Array.isArray(value)) return value;
+
+  return value.map((option) => {
+    if (!option || typeof option !== 'object' || Array.isArray(option)) return option;
+
+    const record = option as AnyObject;
+    if (!('is_correct' in record)) return option;
+
+    const { is_correct, ...rest } = record;
+    return {
+      ...rest,
+      isCorrect: 'isCorrect' in rest ? rest.isCorrect : is_correct === true,
+    };
+  });
+};
+
 /** Canonical content hash shared by every question-write path. */
 export const buildQuestionContentHash = (question: AnyObject): string => {
   const canonical: AnyObject = {};
@@ -111,10 +133,47 @@ export const buildQuestionContentHash = (question: AnyObject): string => {
     canonical[field] =
       value === null || value === '' || (Array.isArray(value) && value.length === 0)
         ? null
-        : value;
+        : field === 'options'
+          ? optionsForHash(value)
+          : value;
   }
 
   return crypto.createHash('md5').update(stableStringify(canonical)).digest('hex');
+};
+
+const OPTION_FLAG_KEYS = ['is_correct', 'isCorrect', 'correct', 'answer'] as const;
+
+const isTruthyFlag = (value: unknown): boolean =>
+  value === true || (typeof value === 'string' && value.trim().toLowerCase() === 'true');
+
+/**
+ * Canonical option shape for every write path.
+ *
+ * `is_correct` is stored; the older `isCorrect` spelling is accepted and
+ * rewritten so the two cannot drift. `isCorrect` stays as an alias for older
+ * readers and graders. An option without an id would be dropped by the student
+ * question bank and could never be graded, so its position supplies the id.
+ * Unknown option keys are copied through untouched.
+ */
+export const normalizeQuestionOptions = (value: unknown): unknown => {
+  if (!Array.isArray(value)) return value;
+
+  return value.flatMap((raw, index) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+
+    const option: AnyObject = { ...(raw as AnyObject) };
+    const id = option.id;
+    const hasId =
+      (typeof id === 'string' && id.trim() !== '') ||
+      (typeof id === 'number' && Number.isFinite(id));
+
+    if (!hasId) option.id = index + 1;
+
+    option.is_correct = OPTION_FLAG_KEYS.some((key) => isTruthyFlag(option[key]));
+    option.isCorrect = option.is_correct;
+
+    return [option];
+  });
 };
 
 /** Copies only author-editable fields from an untrusted request body. */
@@ -123,7 +182,10 @@ export const pickEditableQuestionFields = (input: unknown): AnyObject => {
   const picked: AnyObject = {};
 
   for (const field of EDITABLE_QUESTION_FIELDS) {
-    if (source[field] !== undefined) picked[field] = source[field];
+    if (source[field] === undefined) continue;
+
+    picked[field] =
+      field === 'options' ? normalizeQuestionOptions(source[field]) : source[field];
   }
 
   return picked;

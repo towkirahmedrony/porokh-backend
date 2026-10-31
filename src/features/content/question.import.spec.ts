@@ -49,6 +49,25 @@ test('normalize keeps the answer key and regenerates option ids from position', 
   assert.equal((result.payload.body as Record<string, unknown>).text_bn, 'প্রশ্ন');
 });
 
+test('bulk import accepts the canonical is_correct flag from the admin exporter', () => {
+  const question = baseQuestion();
+  question.options = question.options.map((option, index) => ({
+    id: option.id,
+    text_bn: option.text_bn,
+    text_en: option.text_en,
+    is_correct: index === 1,
+  }));
+
+  const result = normalizeImportQuestion(question, 0, 'editor');
+
+  assert.deepEqual(result.errors, []);
+  const options = result.payload.options as Array<Record<string, unknown>>;
+  assert.deepEqual(
+    options.map((option) => option.isCorrect),
+    [false, true, false]
+  );
+});
+
 test('normalize trims and de-duplicates tags and supports comma separated input', () => {
   const result = normalizeImportQuestion({ ...baseQuestion(), tags: 'vector, dot ,vector' }, 0);
 

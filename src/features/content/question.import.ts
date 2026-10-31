@@ -176,14 +176,14 @@ const normalizeOptions = (
       text_bn,
       text_en,
       ...(image_url ? { image_url } : {}),
-      isCorrect: record.isCorrect === true,
+      isCorrect: record.isCorrect === true || record.is_correct === true,
     });
   });
 
   const correctCount = options.filter((option) => option.isCorrect === true).length;
 
   if (correctCount === 0) {
-    errors.push('No correct option is marked. Set exactly one isCorrect: true.');
+    errors.push('No correct option is marked. Set exactly one option as correct.');
   } else if (correctCount > 1) {
     errors.push(`${correctCount} options are marked as correct; an MCQ needs exactly one.`);
   }
