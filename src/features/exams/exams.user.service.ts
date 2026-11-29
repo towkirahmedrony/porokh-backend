@@ -344,6 +344,15 @@ const EXAM_QUESTION_SELECT_QUERY = `
 
 const EXAM_REVIEW_QUESTION_SELECT_QUERY = `${EXAM_QUESTION_SELECT_QUERY.trim()}, explanation`;
 
+/**
+ * The attempt payload labels each question with its subject, and a paper read
+ * needs that label before the first question renders. Embedding the subject in
+ * the question read removes a third serial round trip from exam start; the
+ * sanitizer keeps its whitelist, so the embedded row is read here and never
+ * forwarded as-is.
+ */
+const EXAM_QUESTION_SUBJECT_EMBED = `subject:subjects!questions_subject_id_fkey(id, name_bn, name_en, slug)`;
+
 const buildQuestionIds = (
   questionIdsFromPayload: unknown,
   answers: Record<string, unknown>
@@ -966,7 +975,9 @@ export class ExamUserService {
         user_id,
         attempt.id,
         claimHistoryId,
-        trace
+        trace,
+        // The attempt row was read above; the claim must not read it again.
+        attempt
       );
 
       if (!claim.claimed) {
@@ -1365,45 +1376,51 @@ export class ExamUserService {
       !attempt?.practice_mode &&
       answeredCount > 0;
 
-    // The detail snapshot and the XP rules lookup are independent, so overlap
-    // them instead of paying for two serial round trips.
-    const [detailsResult, earnedXP] = await Promise.all([
-      detailRows.length > 0
-        ? measureSubmissionPhase(trace, 'database_detail_insert', () =>
-            measureSupabaseOperation(trace, 'exam_history_details.insert_rows', () =>
-              supabase.from('exam_history_details').insert(detailRows)
+    // The detail snapshot can start immediately. The XP rules are cached after
+    // the first submission, so its award can then run alongside the snapshot
+    // instead of adding another serial round trip.
+    const detailsPromise = detailRows.length > 0
+      ? measureSubmissionPhase(trace, 'database_detail_insert', () =>
+          measureSupabaseOperation(trace, 'exam_history_details.insert_rows', () =>
+            supabase.from('exam_history_details').insert(detailRows)
+          )
+        )
+      : Promise.resolve({ error: null });
+
+    const earnedXP = xpEligible
+      ? await measureSubmissionPhase(trace, 'xp_calculation', () =>
+          calculateExamXP(correct, totalQuestions, trace)
+        )
+      : 0;
+
+    const [detailsResult, progressResult] = await Promise.all([
+      detailsPromise,
+      earnedXP > 0
+        ? measureSubmissionPhase(
+            trace,
+            'xp_update',
+            () => measureSupabaseOperation(trace, 'rpc.update_user_progress', () =>
+              supabase.rpc('update_user_progress', {
+                p_user_id: user_id,
+                p_coins: 0,
+                p_xp: earnedXP,
+              })
             )
           )
         : Promise.resolve({ error: null }),
-      xpEligible
-        ? measureSubmissionPhase(trace, 'xp_calculation', () =>
-            calculateExamXP(correct, totalQuestions, trace)
-          )
-        : Promise.resolve(0),
     ]);
 
     if (detailsResult.error) {
       console.error('Exam history details insert error:', detailsResult.error);
     }
+
     let xpAwarded = false;
 
     if (earnedXP > 0) {
-      const { error: progressError } = await measureSubmissionPhase(
-        trace,
-        'xp_update',
-        () => measureSupabaseOperation(trace, 'rpc.update_user_progress', () =>
-          supabase.rpc('update_user_progress', {
-            p_user_id: user_id,
-            p_coins: 0,
-            p_xp: earnedXP,
-          })
-        )
-      );
-
-      if (progressError) {
+      if (progressResult.error) {
         // The attempt is already claimed and its single history row exists, so
         // a retry still cannot re-award XP. Log for operator follow-up.
-        console.error('Update user progress error:', progressError);
+        console.error('Update user progress error:', progressResult.error);
       } else {
         xpAwarded = true;
       }
@@ -1554,6 +1571,16 @@ export class ExamUserService {
       throw new ExamAttemptError('Exam attempt is no longer active', 409);
     }
 
+    return ExamUserService.loadQuestionsForAttempt(attempt);
+  }
+
+  /**
+   * Loads the frozen question set for an attempt, sanitised for the client.
+   * Callers must have already verified the attempt is active and owned by the
+   * student. The start endpoint reuses this so the first question can arrive in
+   * the start response instead of a second request.
+   */
+  static async loadQuestionsForAttempt(attempt: AnyObject) {
     const questionIds = Array.isArray(attempt.question_ids)
       ? attempt.question_ids.map(normalizeId).filter(Boolean)
       : [];
@@ -1570,13 +1597,26 @@ export class ExamUserService {
     const loadQuestionRows = async () => {
       const { data, error } = await supabase
         .from('questions')
+        .select(`${EXAM_QUESTION_SELECT_QUERY.trim()}, ${EXAM_QUESTION_SUBJECT_EMBED}`)
+        .in('id', questionIds)
+        .eq('is_active', true)
+        .eq('status', 'published')
+        .is('deleted_at', null);
+
+      if (!error) return { rows: (data || []) as AnyObject[], error };
+
+      // The embed is an optimisation only: on a database that cannot resolve
+      // the subject relationship the plain read still has to work, and the
+      // subject lookup below covers the labels.
+      const fallback = await supabase
+        .from('questions')
         .select(EXAM_QUESTION_SELECT_QUERY)
         .in('id', questionIds)
         .eq('is_active', true)
         .eq('status', 'published')
         .is('deleted_at', null);
 
-      return { rows: (data || []) as AnyObject[], error };
+      return { rows: (fallback.data || []) as AnyObject[], error: fallback.error };
     };
 
     const loadQuestionMarks = async () => {
@@ -1647,7 +1687,16 @@ export class ExamUserService {
       })
       .filter((question): question is AnyObject => Boolean(question));
 
-    const subjectRows = await loadQuestionSubjects(ordered);
+    // Subjects come embedded in the question rows above. The separate lookup
+    // stays as the fallback for a deployment whose questions table predates the
+    // subject foreign key, or for rows whose subject was deleted.
+    const embeddedSubjects = ordered
+      .map((question) => question.subject)
+      .filter((subject): subject is AnyObject => Boolean(subject) && typeof subject === 'object');
+
+    const subjectRows =
+      embeddedSubjects.length > 0 ? embeddedSubjects : await loadQuestionSubjects(ordered);
+
     const subjectById = new Map(
       subjectRows.map((subject) => [normalizeId(subject.id), subject])
     );

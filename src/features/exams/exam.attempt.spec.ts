@@ -766,3 +766,41 @@ test('non-object answers are stored as an empty draft and the position is kept',
   assert.deepEqual(saved.answers_draft, {});
   assert.equal(saved.current_question_index, 3);
 });
+
+test('a start response can carry the preloaded question set', async () => {
+  const sanitized = [
+    {
+      id: 'q-1',
+      subject_id: null,
+      body: { text_bn: 'প্রশ্ন এক', text_en: null, image_url: null },
+      options: [
+        { id: 'opt-a', text_bn: 'ক', text_en: null, image_url: null },
+        { id: 'opt-b', text_bn: 'খ', text_en: null, image_url: null },
+      ],
+    },
+  ];
+
+  const attempt = await ExamAttemptService.startExamAttempt('user-1', 'exam-1', {
+    preloadQuestions: async () => sanitized,
+  });
+
+  assert.equal(attempt.status, ATTEMPT_STATUS.IN_PROGRESS);
+  assert.deepEqual(attempt.questions, sanitized);
+  assert.equal(
+    JSON.stringify(attempt.questions).includes('isCorrect'),
+    false,
+    'the bundled set must never carry the answer key'
+  );
+});
+
+test('a failing preload never fails a started attempt', async () => {
+  const attempt = await ExamAttemptService.startExamAttempt('user-1', 'exam-1', {
+    preloadQuestions: async () => {
+      throw new Error('question read failed');
+    },
+  });
+
+  assert.equal(attempt.status, ATTEMPT_STATUS.IN_PROGRESS);
+  assert.equal(attempt.id.length > 0, true);
+  assert.equal('questions' in attempt, false);
+});

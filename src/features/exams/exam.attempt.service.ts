@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import logger from '../../lib/utils/logger';
 import { supabase } from '../../config/supabase';
 import { notifyQuotaExhausted } from '../notifications/notifications.service';
 import {
@@ -92,6 +93,19 @@ export type AttemptDto = {
   source_history_id: string | null;
 };
 
+export type AttemptStartOptions = {
+  /**
+   * Loads the client-safe question set for an attempt. The service calls it as
+   * soon as the attempt row (or the id it is about to insert) is known, so the
+   * question reads overlap the quota and insert round trips rather than
+   * following them.
+   */
+  preloadQuestions?: (attempt: AnyObject) => Promise<unknown>;
+};
+
+/** Start response: the attempt plus its question set when a preload was asked for. */
+export type AttemptStartDto = AttemptDto & { questions?: unknown };
+
 export const toAttemptDto = (row: AnyObject, nowMs = Date.now()): AttemptDto => ({
   id: row.id,
   exam_id: row.exam_id ?? null,
@@ -111,6 +125,22 @@ export const toAttemptDto = (row: AnyObject, nowMs = Date.now()): AttemptDto => 
   practice_mode: row.practice_mode ?? null,
   source_history_id: row.source_history_id ?? null,
 });
+
+/**
+ * Attaches a preloaded question set to a start response. A failure inside the
+ * preload is logged and dropped: the attempt is already persisted, and the
+ * client can still fall back to the protected questions endpoint.
+ */
+const withPreloadedQuestions = async (
+  dto: AttemptDto,
+  preload: Promise<unknown> | null
+): Promise<AttemptStartDto> => {
+  if (!preload) return dto;
+
+  const questions = await preload;
+
+  return questions ? { ...dto, questions } : dto;
+};
 
 const loadExamPaper = async (examId: string) => {
   const { data, error } = await supabase
@@ -277,13 +307,53 @@ export class ExamAttemptService {
     }
   }
 
-  static async startExamAttempt(userId: string, examId: string): Promise<AttemptDto> {
+  static async startExamAttempt(
+    userId: string,
+    examId: string,
+    options: AttemptStartOptions = {}
+  ): Promise<AttemptStartDto> {
     if (!userId) throw new ExamAttemptError('Unauthorized', 401);
 
     const normalizedExamId = normalizeId(examId);
     if (!normalizedExamId) throw new ExamAttemptError('Exam id is required', 400);
 
-    const exam = await loadExamPaper(normalizedExamId);
+    // Every read below only needs ids that are known right now, so they share
+    // one wait: the paper, access, the active attempt, the completed result and
+    // the frozen question set. `allSettled` keeps the original error priority —
+    // a paper error is still reported first, then access, then a premium
+    // rejection, then an attempt-read failure, then history, then questions.
+    const [examResult, accessResult, existingResult, completedResult, questionIdsResult] =
+      await Promise.allSettled([
+        loadExamPaper(normalizedExamId),
+        loadUserAccess(userId),
+        ExamAttemptService.findActiveExamAttempt(userId, normalizedExamId),
+        ExamAttemptService.findHistoryForUserExam(userId, normalizedExamId),
+        loadAuthoritativeQuestionIds(normalizedExamId),
+      ]);
+
+    // Starts the question-set read for a row that is already known and keeps a
+    // failure from reaching the caller: the attempt exists either way, and the
+    // client can still fetch its questions from the protected endpoint.
+    const preloadQuestions = (
+      row: AnyObject
+    ): Promise<unknown> | null => {
+      if (!options.preloadQuestions) return null;
+
+      return options.preloadQuestions(row).then(
+        (questions) => questions ?? null,
+        (error) => {
+          logger.warn('[exam] attempt started without its question set', {
+            attemptId: row.id,
+            message: error instanceof Error ? error.message : 'unknown error',
+          });
+          return null;
+        }
+      );
+    };
+
+    if (examResult.status === 'rejected') throw examResult.reason;
+
+    const exam = examResult.value;
     if (!exam) throw new ExamAttemptError('Exam not found', 404);
     if (exam.is_published !== true) throw new ExamAttemptError('Exam is not available', 403);
 
@@ -296,15 +366,6 @@ export class ExamAttemptService {
         403
       );
     }
-
-    // Access state and the active attempt are independent reads, so they overlap
-    // instead of running back to back. `allSettled` keeps the original error
-    // priority: an access failure is still reported before a premium rejection,
-    // and a premium rejection before an attempt-read failure.
-    const [accessResult, existingResult] = await Promise.allSettled([
-      loadUserAccess(userId),
-      ExamAttemptService.findActiveExamAttempt(userId, normalizedExamId),
-    ]);
 
     if (accessResult.status === 'rejected') throw accessResult.reason;
 
@@ -325,7 +386,10 @@ export class ExamAttemptService {
 
       // Authoritative quota check for resumes to ensure consistency. The
       // reference id is the persisted attempt id, so the database function
-      // treats the resume as already counted instead of a second start.
+      // treats the resume as already counted instead of a second start. The
+      // question set is read while that call is in flight.
+      const preload = preloadQuestions(existing);
+
       const { data: quota, error: quotaError } = await supabase.rpc('consume_quota', {
         p_user_id: userId,
         p_feature: 'exam_start',
@@ -349,21 +413,15 @@ export class ExamAttemptService {
         );
       }
 
-      return toAttemptDto(existing, now);
+      return withPreloadedQuestions(toAttemptDto(existing, now), preload);
     }
 
     // One attempt per exam. This application-level check runs before quota is
     // consumed, so an already-completed exam never costs the student a
     // free-start credit. The database trigger remains the authoritative
-    // concurrency safeguard (SQLSTATE P0409, handled below).
-    //
-    // The history check and the question-set read are independent, so they run
-    // together; the history error is still surfaced first, as before.
-    const [completedResult, questionIdsResult] = await Promise.allSettled([
-      ExamAttemptService.findHistoryForUserExam(userId, normalizedExamId),
-      loadAuthoritativeQuestionIds(normalizedExamId),
-    ]);
-
+    // concurrency safeguard (SQLSTATE P0409, handled below). The history check
+    // was issued with the first group, so it costs no extra wait; its error is
+    // still surfaced before the question-set error.
     if (completedResult.status === 'rejected') throw completedResult.reason;
 
     const completed = completedResult.value;
@@ -389,6 +447,16 @@ export class ExamAttemptService {
     }
 
     const attemptId = randomUUID();
+
+    // The question set is fetched from the frozen ids before the attempt row
+    // exists, so its two reads finish inside the quota and insert waits.
+    const preload = preloadQuestions({
+      id: attemptId,
+      exam_id: normalizedExamId,
+      question_ids: questionIds,
+      started_at: toIso(now),
+      deadline_at: toIso(deadline)
+    });
 
     // 1. Authoritative Quota Consumption
     const { data: quota, error: quotaError } = await supabase.rpc('consume_quota', {
@@ -468,7 +536,12 @@ export class ExamAttemptService {
           .eq('status', ATTEMPT_STATUS.IN_PROGRESS)
           .maybeSingle();
 
-        if (concurrent) return toAttemptDto(concurrent, now);
+        if (concurrent) {
+          return withPreloadedQuestions(
+            toAttemptDto(concurrent, now),
+            preloadQuestions(concurrent)
+          );
+        }
       }
 
       // The database trigger rejected a second attempt because a result
@@ -489,7 +562,7 @@ export class ExamAttemptService {
       throw new Error(error.message);
     }
 
-    return toAttemptDto(data, now);
+    return withPreloadedQuestions(toAttemptDto(data, now), preload);
   }
 
   static async startPracticeAttempt(
@@ -650,11 +723,15 @@ export class ExamAttemptService {
     userId: string,
     attemptId: string,
     examHistoryId: string,
-    trace?: SubmissionPerformanceTrace
+    trace?: SubmissionPerformanceTrace,
+    /** Row already read by the caller, so the claim does not repeat the read. */
+    loadedAttempt?: AnyObject | null
   ): Promise<{ attempt: AnyObject; claimed: boolean }> {
-    const attempt = await measureSubmissionPhase(trace, 'attempt_reads', () =>
-      ExamAttemptService.getAttempt(userId, attemptId, trace)
-    );
+    const attempt =
+      loadedAttempt ??
+      (await measureSubmissionPhase(trace, 'attempt_reads', () =>
+        ExamAttemptService.getAttempt(userId, attemptId, trace)
+      ));
 
     if (!attempt) throw new ExamAttemptError('Attempt not found', 404);
 

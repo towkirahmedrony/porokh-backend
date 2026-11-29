@@ -79,13 +79,21 @@ export const submitHistory = catchAsync(async (req: Request, res: Response) => {
 /** Starts (or resumes) the authoritative server-side attempt for an exam. */
 export const startAttempt = catchAsync(async (req: Request, res: Response) => {
   const userId = getAuthUserId(req);
-  const result = await ExamAttemptService.startExamAttempt(userId, req.body?.exam_id);
+
+  // The sanitised question set is handed to the service as a preload, so its
+  // reads overlap the quota and insert round trips. Bundling it into the start
+  // response removes a whole client round trip; clients that ignore the field
+  // still fetch the same set from the protected questions endpoint.
+  const attempt = await ExamAttemptService.startExamAttempt(userId, req.body?.exam_id, {
+    preloadQuestions: (row) =>
+      ExamUserService.loadQuestionsForAttempt(row).then((payload) => payload.questions),
+  });
 
   sendResponse(res, {
     statusCode: 200,
     success: true,
     message: 'Exam attempt started',
-    data: result,
+    data: attempt,
   });
 });
 

@@ -76,18 +76,37 @@ export const requireAuth = async (req: AuthReq, res: Response, next: NextFunctio
     }
 
     const token = authHeader.split(' ')[1];
+    const claims = jwt.decode(token);
 
-    const { data: { user }, error } = await measureSupabaseOperation(
-      req.submissionPerformance,
-      'auth.get_user',
-      () => supabase.auth.getUser(token)
-    );
+    // The profile lookup only needs the subject, so it overlaps the token
+    // verification instead of waiting for it. The unverified subject is used
+    // only to address a read; the row is discarded unless the verified user id
+    // matches it below.
+    const unverifiedUserId =
+      claims && typeof claims === 'object' && typeof (claims as { sub?: unknown }).sub === 'string'
+        ? (claims as { sub: string }).sub
+        : null;
+
+    const [authResult, accountResult] = await Promise.all([
+      measureSupabaseOperation(
+        req.submissionPerformance,
+        'auth.get_user',
+        () => supabase.auth.getUser(token)
+      ),
+      unverifiedUserId ? readAccountState(req, unverifiedUserId) : Promise.resolve(null),
+    ]);
+
+    const { data: { user }, error } = authResult;
 
     if (error || !user) {
       return sendResponse(res, { statusCode: 401, success: false, message: 'Unauthorized: Invalid or expired token' });
     }
 
-    const { state: account, errorCode } = await readAccountState(req, user.id);
+    const verifiedAccount =
+      accountResult && unverifiedUserId === user.id ? accountResult : null;
+
+    const { state: account, errorCode } =
+      verifiedAccount ?? (await readAccountState(req, user.id));
 
     if (errorCode || !account) {
       return sendResponse(res, { statusCode: 503, success: false, message: 'Account status could not be verified' });
@@ -102,7 +121,6 @@ export const requireAuth = async (req: AuthReq, res: Response, next: NextFunctio
       });
     }
 
-    const claims = jwt.decode(token);
     const issuedAt = claims && typeof claims === 'object' && typeof claims.iat === 'number'
       ? claims.iat
       : null;
