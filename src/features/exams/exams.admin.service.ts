@@ -50,6 +50,7 @@ const PAPER_LIST_COLUMNS = [
   'end_time',
   'result_publish_time',
   'admission_unit_id',
+  'exam_year_label',
   'meta_data',
   'created_at',
   'updated_at',
@@ -595,8 +596,14 @@ export class ExamAdminService {
       );
     }
 
+    // Ordering is applied by Postgres before `range`/`limit`, so a page is
+    // always a slice of the fully sorted catalog. The trailing keys keep the
+    // order total: papers without an exam year still land last in both
+    // directions, and the id breaks any remaining tie so paging can neither
+    // repeat nor skip a row.
     const ordered = baseQuery
       .order(query.sort, { ascending: query.direction === 'asc', nullsFirst: false })
+      .order('admission_unit_id', { ascending: true, nullsFirst: false })
       .order('id', { ascending: true });
 
     if (!wantsInMemoryStatus) {

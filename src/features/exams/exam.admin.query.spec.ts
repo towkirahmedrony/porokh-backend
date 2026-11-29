@@ -39,7 +39,7 @@ const createBuilder = (table: string) => {
   const filters: ((row: Row) => boolean)[] = [];
   let wantCount = false;
   let headOnly = false;
-  let orderings: { column: string; ascending: boolean }[] = [];
+  let orderings: { column: string; ascending: boolean; nullsFirst: boolean }[] = [];
   let rowLimit: number | null = null;
   let range: [number, number] | null = null;
 
@@ -50,11 +50,17 @@ const createBuilder = (table: string) => {
   const execute = () => {
     let result = matching();
 
-    for (const { column, ascending } of orderings.slice().reverse()) {
+    for (const { column, ascending, nullsFirst } of orderings.slice().reverse()) {
       result = result.slice().sort((a, b) => {
-        const av = a[column] ?? '';
-        const bv = b[column] ?? '';
+        const av = a[column] ?? null;
+        const bv = b[column] ?? null;
         if (av === bv) return 0;
+        // NULL placement is a property of the ORDER BY clause, not of the
+        // comparison, so the fake honours `nullsFirst` as well.
+        if (av === null || bv === null) {
+          const nullRank = av === null ? -1 : 1;
+          return nullsFirst ? nullRank : -nullRank;
+        }
         return (av < bv ? -1 : 1) * (ascending ? 1 : -1);
       });
     }
@@ -103,8 +109,14 @@ const createBuilder = (table: string) => {
       state.orExpressions.push(expression);
       return builder;
     },
-    order: (column: string, options?: { ascending?: boolean }) => {
-      orderings.push({ column, ascending: options?.ascending !== false });
+    order: (column: string, options?: { ascending?: boolean; nullsFirst?: boolean }) => {
+      const ascending = options?.ascending !== false;
+      orderings.push({
+        column,
+        ascending,
+        // Postgres defaults to NULLS LAST for ASC and NULLS FIRST for DESC.
+        nullsFirst: options?.nullsFirst ?? !ascending,
+      });
       return builder;
     },
     limit: (value: number) => {
@@ -165,6 +177,7 @@ const paper = (overrides: Row = {}): Row => ({
   end_time: null,
   result_publish_time: null,
   admission_unit_id: null,
+  exam_year_label: null,
   meta_data: {},
   created_at: '2026-11-01T00:00:00.000Z',
   updated_at: '2026-11-01T00:00:00.000Z',
@@ -363,6 +376,98 @@ test('live filtering uses the same status rule the rows report', async () => {
     ['live-1']
   );
   assert.equal(result.total, 1);
+});
+
+test('exam catalog sorting accepts the exam year and rejects anything else', () => {
+  assert.equal(parseExamAdminQuery({ sort: 'exam_year_label' }).sort, 'exam_year_label');
+  assert.equal(parseExamAdminQuery({ sort: 'exam_year_label', direction: 'asc' }).direction, 'asc');
+  assert.throws(() => parseExamAdminQuery({ sort: 'exam_year_label; drop table exam_papers' }), /sort/);
+  assert.throws(() => parseExamAdminQuery({ direction: 'ASC' }), /direction/);
+});
+
+/**
+ * The admission catalog is ordered by exam year, and the trailing keys must
+ * not let a paper without a year float to the top in either direction.
+ */
+test('the exam year sort keeps null years last and orders by unit then id', async () => {
+  state.examPapers = [
+    paper({ id: 'ru-b-2024-25', exam_year_label: '2024-25', admission_unit_id: 'unit-b' }),
+    paper({ id: 'ru-a-2024-25-group-1', exam_year_label: '2024-25', admission_unit_id: 'unit-a' }),
+    paper({ id: 'ru-a-2024-25-group-2', exam_year_label: '2024-25', admission_unit_id: 'unit-a' }),
+    paper({ id: 'ru-a-2025-26', exam_year_label: '2025-26', admission_unit_id: 'unit-a' }),
+    paper({ id: 'du-b-2012-13', exam_year_label: '2012-13', admission_unit_id: 'unit-c' }),
+    paper({ id: 'ru-b-model-test-01', exam_year_label: null, admission_unit_id: 'unit-b' }),
+    paper({ id: 'seed-test-hsc', exam_year_label: null, admission_unit_id: null }),
+  ];
+
+  const newestFirst = await ExamAdminService.getAllExams(
+    parseExamAdminQuery({ sort: 'exam_year_label', direction: 'desc' })
+  );
+
+  assert.deepEqual(
+    newestFirst.items.map((item: Row) => item.id),
+    [
+      'ru-a-2025-26',
+      'ru-a-2024-25-group-1',
+      'ru-a-2024-25-group-2',
+      'ru-b-2024-25',
+      'du-b-2012-13',
+      'ru-b-model-test-01',
+      'seed-test-hsc',
+    ]
+  );
+
+  const oldestFirst = await ExamAdminService.getAllExams(
+    parseExamAdminQuery({ sort: 'exam_year_label', direction: 'asc' })
+  );
+
+  assert.deepEqual(
+    oldestFirst.items.map((item: Row) => item.id),
+    [
+      'du-b-2012-13',
+      'ru-a-2024-25-group-1',
+      'ru-a-2024-25-group-2',
+      'ru-b-2024-25',
+      'ru-a-2025-26',
+      'ru-b-model-test-01',
+      'seed-test-hsc',
+    ]
+  );
+});
+
+test('the exam year sort is applied before paging and stays stable across pages', async () => {
+  state.examPapers = [
+    paper({ id: 'ru-a-2021-22-group-1', exam_year_label: '2021-22', admission_unit_id: 'unit-a' }),
+    paper({ id: 'ru-a-2021-22-group-2', exam_year_label: '2021-22', admission_unit_id: 'unit-a' }),
+    paper({ id: 'ru-a-2022-23-group-1', exam_year_label: '2022-23', admission_unit_id: 'unit-a' }),
+    paper({ id: 'ru-a-2025-26-shift-1', exam_year_label: '2025-26', admission_unit_id: 'unit-a' }),
+    paper({ id: 'ru-a-2025-26-shift-2', exam_year_label: '2025-26', admission_unit_id: 'unit-a' }),
+  ];
+
+  const pages = [
+    await ExamAdminService.getAllExams(
+      parseExamAdminQuery({ sort: 'exam_year_label', direction: 'desc', page: '1', page_size: '2' })
+    ),
+    await ExamAdminService.getAllExams(
+      parseExamAdminQuery({ sort: 'exam_year_label', direction: 'desc', page: '2', page_size: '2' })
+    ),
+    await ExamAdminService.getAllExams(
+      parseExamAdminQuery({ sort: 'exam_year_label', direction: 'desc', page: '3', page_size: '2' })
+    ),
+  ];
+
+  const seen = pages.flatMap((result) => result.items.map((item: Row) => item.id));
+
+  assert.deepEqual(seen, [
+    'ru-a-2025-26-shift-1',
+    'ru-a-2025-26-shift-2',
+    'ru-a-2022-23-group-1',
+    'ru-a-2021-22-group-1',
+    'ru-a-2021-22-group-2',
+  ]);
+  assert.equal(new Set(seen).size, seen.length, 'no paper may appear on two pages');
+  assert.equal(pages[2].total, 5);
+  assert.equal(pages[2].total_pages, 3);
 });
 
 /* ------------------------------------------------------------------ */

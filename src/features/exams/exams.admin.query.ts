@@ -15,7 +15,18 @@ export const MAX_EXAM_PAGE_SIZE = 100;
 /** Filters the list endpoint accepts, mirroring the UI's status select. */
 export const EXAM_ADMIN_STATUSES = ['all', 'draft', 'scheduled', 'live', 'completed', 'open'] as const;
 
-export const EXAM_ADMIN_SORTS = ['created_at', 'updated_at', 'start_time', 'title'] as const;
+/**
+ * Sortable columns. `exam_year_label` is the catalog's natural order for
+ * admission papers ("YYYY-YY" text, so lexicographic ordering is chronological).
+ * Values are matched against this allowlist, never interpolated from input.
+ */
+export const EXAM_ADMIN_SORTS = [
+  'exam_year_label',
+  'created_at',
+  'updated_at',
+  'start_time',
+  'title',
+] as const;
 
 export type ExamAdminStatus = (typeof EXAM_ADMIN_STATUSES)[number];
 export type ExamAdminSort = (typeof EXAM_ADMIN_SORTS)[number];
