@@ -56,6 +56,18 @@ const PAPER_LIST_COLUMNS = [
   'updated_at',
 ].join(', ');
 
+/**
+ * The same columns plus the paper's admission unit and its university.
+ *
+ * `admission_unit_id` is a foreign key to one row, so this many-to-one embed can
+ * never multiply a paper the way the question reference table would; the exact
+ * count stays exact.
+ */
+const PAPER_LIST_COLUMNS_WITH_UNIT = [
+  PAPER_LIST_COLUMNS,
+  'admission_units(institution_id, code, name_bn, name_en)',
+].join(', ');
+
 /** Bounded reads used to enrich one list page without an N+1 query. */
 const MAX_PAGE_RESULT_ROWS = 10000;
 const MAX_OVERVIEW_QUESTION_ROWS = 20000;
@@ -488,6 +500,29 @@ const examHasAttempts = async (examId: string): Promise<boolean> => {
   return (historyCount ?? 0) > 0;
 };
 
+/**
+ * Flattens the embedded admission unit into an `admission_unit` label object and
+ * drops the raw PostgREST key, so the row contract stays "a paper".
+ */
+const withUnitLabels = (rows: AnyObject[]): AnyObject[] =>
+  rows.map((row) => {
+    const embed = row.admission_units as AnyObject | null | undefined;
+
+    if (!embed) return row;
+
+    const { admission_units: _dropped, ...paper } = row;
+
+    return {
+      ...paper,
+      admission_unit: {
+        institution_id: embed.institution_id ?? null,
+        code: embed.code ?? null,
+        name_bn: embed.name_bn ?? null,
+        name_en: embed.name_en ?? null,
+      },
+    };
+  });
+
 export class ExamAdminService {
   /**
    * Adds the derived status and the operational counters one list page needs.
@@ -572,13 +607,28 @@ export class ExamAdminService {
     const wantsInMemoryStatus = query.status === 'live' || query.status === 'open';
     const from = (query.page - 1) * query.page_size;
     const to = from + query.page_size - 1;
+    const scopedByAdmission = Boolean(query.university_id || query.admission_unit_id);
 
     let baseQuery = supabase
       .from('exam_papers')
-      .select(PAPER_LIST_COLUMNS, wantsInMemoryStatus ? undefined : { count: 'exact' });
+      .select(
+        scopedByAdmission ? PAPER_LIST_COLUMNS_WITH_UNIT : PAPER_LIST_COLUMNS,
+        wantsInMemoryStatus ? undefined : { count: 'exact' }
+      );
 
     if (query.category) baseQuery = baseQuery.eq('category', query.category);
     if (query.track) baseQuery = baseQuery.eq('track', query.track);
+
+    // The university is reached through the paper's unit, so the filter is an
+    // embed predicate: a paper with no unit cannot match a university filter,
+    // which is the correct answer rather than an empty surprise.
+    if (query.university_id) {
+      baseQuery = baseQuery.eq('admission_units.institution_id', query.university_id);
+    }
+
+    if (query.admission_unit_id) {
+      baseQuery = baseQuery.eq('admission_unit_id', query.admission_unit_id);
+    }
 
     if (query.status === 'draft') {
       baseQuery = baseQuery.eq('is_published', false);
@@ -612,7 +662,7 @@ export class ExamAdminService {
       if (error) throw new Error(error.message);
 
       const { items, truncated } = await ExamAdminService.decoratePapers(
-        (data ?? []) as AnyObject[],
+        withUnitLabels((data ?? []) as AnyObject[]),
         now
       );
       const total = count ?? items.length;
@@ -635,7 +685,10 @@ export class ExamAdminService {
       (paper) => deriveExamStatus(paper as ExamStatusInput, now) === query.status
     );
     const pageRows = matching.slice(from, from + query.page_size);
-    const { items, truncated } = await ExamAdminService.decoratePapers(pageRows, now);
+    const { items, truncated } = await ExamAdminService.decoratePapers(
+      withUnitLabels(pageRows),
+      now
+    );
 
     return {
       items,
@@ -645,6 +698,21 @@ export class ExamAdminService {
       total_pages: Math.max(1, Math.ceil(matching.length / query.page_size)),
       truncated,
     };
+  }
+
+  /**
+   * Exam counts per university and unit, from the database.
+   *
+   * Feeds both the overview's breakdown card and the unit options in the
+   * catalog's university filter, so the dropdown labels and the card cannot
+   * disagree.
+   */
+  static async getScopeSummary(): Promise<AnyObject[]> {
+    const { data, error } = await supabase.rpc('admin_exam_scope_summary');
+
+    if (error) throw new Error(error.message);
+
+    return (data ?? []) as AnyObject[];
   }
 
   /**

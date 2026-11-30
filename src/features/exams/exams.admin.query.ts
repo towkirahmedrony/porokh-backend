@@ -47,6 +47,10 @@ export interface ExamAdminListQuery {
   status: ExamAdminStatus;
   category: string;
   track: string;
+  /** institutions.id — the university a paper's admission unit belongs to. */
+  university_id: string;
+  /** admission_units.id — one unit's papers. */
+  admission_unit_id: string;
   sort: ExamAdminSort;
   direction: 'asc' | 'desc';
 }
@@ -157,6 +161,21 @@ export const parseExamAdminQuery = (raw: Record<string, unknown>): ExamAdminList
   if (category.length > 64) throw new ExamAdminQueryError('category is too long');
   if (track.length > 64) throw new ExamAdminQueryError('track is too long');
 
+  // The admission scope is two uuid columns reached through the paper's unit, so
+  // a malformed value is rejected here rather than returning an empty page that
+  // would look like "no exams".
+  const university_id = asString(raw.university_id);
+  const admission_unit_id = asString(raw.admission_unit_id);
+  const uuidPattern = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+  if (university_id && !uuidPattern.test(university_id)) {
+    throw new ExamAdminQueryError('university_id must be a uuid');
+  }
+
+  if (admission_unit_id && !uuidPattern.test(admission_unit_id)) {
+    throw new ExamAdminQueryError('admission_unit_id must be a uuid');
+  }
+
   return {
     page: parseInteger(raw.page, 'page', 1, 100_000, 1),
     page_size: parseInteger(raw.page_size, 'page_size', 1, MAX_EXAM_PAGE_SIZE, DEFAULT_EXAM_PAGE_SIZE),
@@ -164,6 +183,8 @@ export const parseExamAdminQuery = (raw: Record<string, unknown>): ExamAdminList
     status,
     category,
     track,
+    university_id,
+    admission_unit_id,
     sort,
     direction,
   };
