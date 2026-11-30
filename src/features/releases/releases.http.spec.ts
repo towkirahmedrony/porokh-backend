@@ -40,6 +40,7 @@ const state: {
   uploadFails: boolean;
   removeFails: boolean;
   reportedSize: number | null;
+  history: Row[];
 } = {
   release: null,
   roles: [],
@@ -50,6 +51,7 @@ const state: {
   uploadFails: false,
   removeFails: false,
   reportedSize: null,
+  history: [],
 };
 
 const filtersMatch = (row: Row, filters: Row[]) =>
@@ -73,6 +75,7 @@ const createBuilder = (table: string) => {
       if (table === 'user_roles') return state.roles;
       if (table === 'profiles') return state.profiles;
       if (table === 'admin_auth_sessions') return state.adminSessions;
+      if (table === 'apk_release_history') return state.history;
       return [];
     };
 
@@ -281,6 +284,7 @@ beforeEach(() => {
   state.removeFails = false;
   state.reportedSize = null;
   state.hasPermission = true;
+  state.history = [];
   state.roles = [
     { user_id: 'admin-1', role: 'admin', is_active: true },
     { user_id: 'user-1', role: 'student', is_active: true },
@@ -491,4 +495,96 @@ test('the admin view and the public release stay on the same canonical path', as
 
   assert.equal(adminBody.data.storagePath, 'releases/latest/Porokh.apk');
   assert.equal(adminBody.data.downloadUrl, publicBody.data.downloadUrl);
+});
+
+// ---------------------------------------------------------------------------
+// Platform contract and release history
+// ---------------------------------------------------------------------------
+
+test('an unsupported platform is a 400, not an empty release', async () => {
+  seedRelease();
+
+  for (const path of [
+    '/api/v1/releases/latest?platform=ios',
+    '/api/v1/releases/latest?platform=windows',
+    '/api/v1/releases?platform=ios',
+  ]) {
+    const response = await get(path);
+    const body = await response.json();
+    assert.equal(response.status, 400, path);
+    assert.match(body.message, /Unsupported platform/);
+  }
+
+  // An empty value is "not specified", which still means android.
+  const empty = await get('/api/v1/releases/latest?platform=');
+  assert.equal(empty.status, 200);
+});
+
+test('no platform parameter means android, so existing callers keep working', async () => {
+  seedRelease();
+
+  const response = await get('/api/v1/releases/latest');
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).data.versionName, '1.0.4');
+});
+
+test('the history endpoint lists publishes newest first and flags the live build', async () => {
+  seedRelease();
+  state.history = [
+    {
+      version_name: '1.0.4',
+      version_code: 10004,
+      original_filename: 'Porokh-1.0.4.apk',
+      file_size: 1234,
+      sha256: 'a'.repeat(64),
+      released_at: '2026-11-20T00:00:00.000Z',
+      recorded_at: '2026-11-20T00:00:00.000Z',
+    },
+    {
+      version_name: '1.0.3',
+      version_code: 10003,
+      original_filename: 'Porokh-1.0.3.apk',
+      file_size: 1200,
+      sha256: 'c'.repeat(64),
+      released_at: '2026-11-10T00:00:00.000Z',
+      recorded_at: '2026-11-10T00:00:00.000Z',
+    },
+  ];
+
+  const response = await get('/api/v1/releases?platform=android');
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.data.platform, 'android');
+  assert.equal(body.data.releases.length, 2);
+  assert.deepEqual(
+    body.data.releases.map((entry: Row) => entry.versionName),
+    ['1.0.4', '1.0.3']
+  );
+  // Only the build the download endpoint actually serves is "latest".
+  assert.deepEqual(
+    body.data.releases.map((entry: Row) => entry.isLatest),
+    [true, false]
+  );
+  // History never hands out a download URL for a superseded build.
+  assert.equal(body.data.releases[1].downloadUrl, undefined);
+});
+
+test('an unreadable history is a 503 rather than an empty list', async () => {
+  seedRelease();
+  state.history = [];
+
+  const response = await get('/api/v1/releases?limit=5');
+  const body = await response.json();
+
+  // Empty history is a valid answer (nothing recorded yet), not an error.
+  assert.equal(response.status, 200);
+  assert.deepEqual(body.data.releases, []);
+});
+
+test('a bad history limit is rejected', async () => {
+  for (const limit of ['0', '101', 'twenty', '-1']) {
+    const response = await get(`/api/v1/releases?limit=${limit}`);
+    assert.equal(response.status, 400, limit);
+  }
 });

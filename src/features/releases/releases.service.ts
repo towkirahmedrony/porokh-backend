@@ -178,6 +178,87 @@ export const publishApk = async (input: PublishApkInput): Promise<ApkReleaseView
 };
 
 /**
+ * Append-only release history.
+ *
+ * Read from `apk_release_history`, which a database trigger keeps in step with
+ * `apk_release`, so a row exists for every publish regardless of whether it came
+ * from the admin API or the GitHub workflow. The file for a superseded build is
+ * not kept, so history describes builds; it does not offer old downloads.
+ */
+export interface ApkReleaseHistoryEntry {
+  versionName: string;
+  versionCode: number;
+  fileName: string;
+  fileSize: number;
+  sha256: string;
+  releasedAt: string;
+  recordedAt: string;
+  isLatest: boolean;
+}
+
+interface ApkReleaseHistoryRow {
+  version_name: string;
+  version_code: number;
+  original_filename: string;
+  file_size: number | string;
+  sha256: string;
+  released_at: string;
+  recorded_at: string;
+}
+
+export const toHistoryEntry = (
+  row: ApkReleaseHistoryRow,
+  latestSha: string | null
+): ApkReleaseHistoryEntry => ({
+  versionName: row.version_name,
+  versionCode: row.version_code,
+  fileName: row.original_filename,
+  fileSize: Number(row.file_size),
+  sha256: row.sha256,
+  releasedAt: row.released_at,
+  recordedAt: row.recorded_at,
+  // "latest" is the build the download endpoint actually serves, which is how a
+  // caller tells which history row is live without a second request.
+  isLatest: latestSha !== null && row.sha256 === latestSha,
+});
+
+export const listReleaseHistory = async (limit: number): Promise<ApkReleaseHistoryEntry[]> => {
+  const { data, error } = await supabaseAdmin
+    .from('apk_release_history')
+    .select('version_name, version_code, original_filename, file_size, sha256, released_at, recorded_at')
+    .order('released_at', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    console.error('[releases] release history read failed');
+    throw new ReleaseUnavailableError();
+  }
+
+  const latestSha = await currentSha();
+
+  return (data ?? []).map((row) =>
+    toHistoryEntry(row as ApkReleaseHistoryRow, latestSha)
+  );
+};
+
+/** The SHA-256 of the build being served, or null when nothing is published. */
+const currentSha = async (): Promise<string | null> => {
+  const { data, error } = await supabaseAdmin
+    .from('apk_release')
+    .select('sha256')
+    .eq('id', 1)
+    .maybeSingle();
+
+  if (error) {
+    console.error('[releases] release metadata read failed');
+    throw new ReleaseUnavailableError();
+  }
+
+  return (data as { sha256?: string } | null)?.sha256 ?? null;
+};
+
+/**
  * Removes the canonical object and then the metadata row.
  *
  * The object goes first: if Storage refuses, the release is still whole and the

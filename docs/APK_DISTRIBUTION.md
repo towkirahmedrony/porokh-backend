@@ -30,13 +30,21 @@ GET /api/v1/releases/latest     /api/v1/admin/releases/apk
 Migration: `supabase/migrations/20261128120000_apk_release.sql`.
 Rollback: `supabase/rollbacks/20261128120000_apk_release.down.sql`.
 
+Migration: `supabase/migrations/20261130120000_apk_release_history.sql`
+(append-only audit trail; see "Release history" below).
+
 ## API
 
 Public (no auth):
 
 | Method | Path | Behaviour |
 |---|---|---|
-| `GET` | `/api/v1/releases/latest` | `200` with release metadata and `downloadUrl`; `404` with `{ available: false }` when nothing is published |
+| `GET` | `/api/v1/releases/latest?platform=android` | `200` with release metadata and `downloadUrl`; `404` with `{ available: false }` when nothing is published; `400` when `platform` is not `android` |
+| `GET` | `/api/v1/releases?platform=android&limit=20` | `200` with `{ platform, releases[] }`, newest first; `400` on an unsupported platform or a `limit` outside 1–100 |
+
+`platform` is optional on both and defaults to `android`, so the plain URL keeps
+working. It is validated first: asking for a platform that does not exist is a
+caller mistake, which must not be reported as "nothing published".
 
 Admin (`requireAuth` + `rbacGuard(['admin','super_admin'])` +
 `settings.manage` permission):
@@ -83,11 +91,28 @@ No new variables. The feature reuses `SUPABASE_URL` and
 
 | Variable | Value |
 |---|---|
-| `NEXT_PUBLIC_API_URL` | Backend origin, e.g. `https://porokhbd.onrender.com` (with or without `/api/v1`) |
+| `POROKH_API_URL` | Backend origin, e.g. `https://porokhbd.onrender.com` (with or without `/api/v1`). Optional: `NEXT_PUBLIC_API_URL` is still read, and with neither set the handler falls back to the public backend origin the Android app uses. |
 
-The backend must allow the website origin in CORS. The built-in
-`MARKETING_ORIGINS` entry covers `https://proshno-nu.vercel.app`; a custom domain
-must be added to the backend's `CLIENT_URL` (comma separated).
+The browser never calls the backend directly. It calls this site's own
+`/api/app-release/latest` (`src/app/api/app-release/latest/route.ts`), which
+fetches the release on the server and normalises the answer:
+
+- backend `404` → `200` with `data.available: false` (a real answer);
+- backend unreachable, a non-2xx status, or a non-JSON body → `503`, which the
+  page renders as its retry state rather than a dead download link;
+- a successful answer is cached for 60s per server instance, so the Render cold
+  start is paid by one visitor instead of every visitor.
+
+This indirection is deliberate. The previous design read `NEXT_PUBLIC_API_URL`
+in the browser; that value is inlined at build time, and when it was missing
+from the deployment the whole feature silently failed — no request was made at
+all and every visitor saw "download information unavailable". A server-side
+variable is read per request and can be corrected without a rebuild, and the
+relative URL cannot rot when the site moves to a new domain.
+
+Because the request is same-origin, the website needs no CORS allowance for this
+feature. A custom domain still has to be in the backend's `CLIENT_URL` for any
+other browser-side call.
 
 ### Admin panel
 
@@ -111,3 +136,27 @@ manual dispatches. `android.yml` (debug builds) never publishes.
 
 Re-running the job is idempotent: the same object and the same row are
 overwritten with identical values.
+
+## Release history
+
+`apk_release_history` is an append-only audit trail: one row per published
+build, with version, version code, filename, size, SHA-256, when it was published
+and by whom.
+
+Rows are written by a trigger on `apk_release` rather than by the callers, so
+neither the admin API nor the GitHub workflow can forget to record a release, and
+a history row can never disagree with the current one. The trigger inserts with
+`ON CONFLICT (version_name, version_code, sha256) DO NOTHING`, so re-running a
+publish of an identical build — a retried workflow, or an admin re-uploading the
+same file — does not create a second row.
+
+What is deliberately **not** kept is a copy of each historic APK file. The bucket
+holds one canonical object that a publish replaces, so a superseded build cannot
+be downloaded again: an old APK that stays installable is a permanently reachable
+old bug. History therefore answers "what shipped, when, with which checksum",
+and never hands out an old download. The endpoints reflect that: history entries
+carry no `downloadUrl`, and `isLatest` marks the one build `/latest` serves.
+
+Access matches `apk_release`: RLS on, no policy, no grants to `anon` or
+`authenticated`, so the public can only read history through the backend. The
+admin panel's "Release history" card reads the same public endpoint.

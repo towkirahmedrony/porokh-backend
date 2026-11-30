@@ -12,6 +12,10 @@ import { PERMISSIONS } from '../../middlewares/authorization';
  */
 const publicReleaseRoutes = Router();
 publicReleaseRoutes.get('/latest', ReleaseController.getLatestRelease);
+// Release history: metadata for every publish, newest first. Public and
+// unauthenticated like `/latest`, and equally free of file URLs for superseded
+// builds.
+publicReleaseRoutes.get('/', ReleaseController.getReleaseHistory);
 
 /**
  * Administrative surface. Same guards as the existing version/update-policy

@@ -132,6 +132,50 @@ export const assertValidApk = (
 const VERSION_NAME = /^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
 
 /**
+ * Platforms the API can describe.
+ *
+ * Only Android publishes a downloadable build today. The parameter exists so a
+ * caller that asks for the wrong platform gets a clear 400 instead of an
+ * Android APK or a misleading 404 — the old endpoint ignored unknown query
+ * parameters entirely.
+ */
+export const SUPPORTED_PLATFORMS = ['android'] as const;
+export type SupportedPlatform = (typeof SUPPORTED_PLATFORMS)[number];
+
+export const parsePlatform = (value: unknown): SupportedPlatform => {
+  // Missing means "the only platform we have", which keeps the plain public URL
+  // working for every existing caller.
+  if (value === undefined || value === null || value === '') return 'android';
+
+  const platform = String(Array.isArray(value) ? value[0] : value)
+    .trim()
+    .toLowerCase();
+
+  if ((SUPPORTED_PLATFORMS as readonly string[]).includes(platform)) {
+    return platform as SupportedPlatform;
+  }
+
+  throw new ApkValidationError(
+    `Unsupported platform. Supported: ${SUPPORTED_PLATFORMS.join(', ')}`
+  );
+};
+
+const HISTORY_LIMIT_DEFAULT = 20;
+const HISTORY_LIMIT_MAX = 100;
+
+export const parseHistoryLimit = (value: unknown): number => {
+  if (value === undefined || value === null || value === '') return HISTORY_LIMIT_DEFAULT;
+
+  const limit = Number(Array.isArray(value) ? value[0] : value);
+
+  if (!Number.isInteger(limit) || limit < 1 || limit > HISTORY_LIMIT_MAX) {
+    throw new ApkValidationError(`limit must be an integer between 1 and ${HISTORY_LIMIT_MAX}`);
+  }
+
+  return limit;
+};
+
+/**
  * A phone picker may hand over a name with spaces or Bangla characters; those
  * are fine to display. Only path separators and control characters are dropped,
  * and the name is always re-derived on the server.
