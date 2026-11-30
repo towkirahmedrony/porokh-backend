@@ -30,6 +30,19 @@ export interface QuestionBankFilters {
   question_ids?: string[];
   /** Tracks a question must carry at least one of. Empty or absent means no constraint. */
   track_ids?: string[];
+  /** institutions.id. The admission scope lives on question_institution_references. */
+  university_id?: string;
+  /** admission_units.id. */
+  admission_unit_id?: string;
+  /** One of shift-1..shift-4, as stored on the reference row. */
+  shift?: string;
+  /** exam_year_label, e.g. "2024-25". */
+  exam_year_label?: string;
+  /** A data-quality issue from the allowlist (see _admin_question_issue_predicate). */
+  issue?: string;
+  /** newest | oldest | subject | difficulty | university */
+  sort?: string;
+  direction?: 'asc' | 'desc';
 }
 
 export interface QuestionBankStats {
@@ -81,6 +94,85 @@ const QUESTION_BANK_SELECT_WITH_TRACKS = `
 const STATUS_KEYS: Array<keyof Pick<QuestionBankStats, 'published' | 'approved' | 'pending' | 'review' | 'draft' | 'archived' | 'deleted' | 'rejected' | 'flagged'>> = [
   'published', 'approved', 'pending', 'review', 'draft', 'archived', 'deleted', 'rejected', 'flagged',
 ];
+
+/**
+ * Filter keys the SQL filter path understands.
+ *
+ * These are the same criteria the PostgREST path applies, so a scoped view and
+ * an unscoped view of the same criteria return the same questions.
+ */
+const SCOPED_FILTER_KEYS = [
+  'subject_id',
+  'chapter_id',
+  'topic_id',
+  'difficulty',
+  'type',
+  'status',
+  'search',
+  'university_id',
+  'admission_unit_id',
+  'shift',
+  'exam_year_label',
+  'issue',
+] as const;
+
+/**
+ * True when the request reads the normalised reference table.
+ *
+ * University, unit, shift, year and the data-quality issues all live on
+ * question_institution_references, where one question can hold several rows.
+ * Those filters are resolved by a SQL semi-join so a question is counted once;
+ * an embedded `!inner` join would inflate both the total and the page.
+ */
+const usesReferenceFilters = (filters: QuestionBankFilters): boolean =>
+  Boolean(
+    normalizeScopedValue(filters.university_id) ||
+      normalizeScopedValue(filters.admission_unit_id) ||
+      normalizeScopedValue(filters.shift) ||
+      normalizeScopedValue(filters.exam_year_label) ||
+      normalizeScopedValue(filters.issue)
+  );
+
+const normalizeScopedValue = (value?: string): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+
+  const trimmed = value.trim();
+
+  return trimmed && trimmed !== 'all' ? trimmed : undefined;
+};
+
+const buildScopeJson = (filters: QuestionBankFilters): Record<string, string> => {
+  const payload: Record<string, string> = {};
+
+  for (const key of SCOPED_FILTER_KEYS) {
+    const value = normalizeScopedValue(filters[key]);
+    if (value) payload[key] = value;
+  }
+
+  return payload;
+};
+
+const toStats = (raw: unknown, total: number): QuestionBankStats => {
+  const source = (raw ?? {}) as Record<string, unknown>;
+  const number = (key: keyof QuestionBankStats): number => Number(source[key] ?? 0) || 0;
+
+  return {
+    total,
+    published: number('published'),
+    approved: number('approved'),
+    pending: number('pending'),
+    review: number('review'),
+    draft: number('draft'),
+    archived: number('archived'),
+    deleted: number('deleted'),
+    rejected: number('rejected'),
+    flagged: number('flagged'),
+    withExplanation: number('withExplanation'),
+    withoutExplanation: number('withoutExplanation'),
+    withMedia: number('withMedia'),
+    withoutCorrectAnswer: number('withoutCorrectAnswer'),
+  };
+};
 
 const applyQuestionBankFilters = <T extends any>(
   query: T,
@@ -431,7 +523,90 @@ export const saveBulkQuestions = async (
   );
 };
 
+/**
+ * Question bank page for a request that filters on the reference table.
+ *
+ * One RPC call returns the page of ids and the exact total, a second returns the
+ * status/quality counters for the same scope, and the rows are then read through
+ * the normal select so the response contract is unchanged. Nothing is fetched by
+ * the browser beyond the page it is looking at.
+ */
+const getReferenceFilteredQuestions = async (
+  filters: QuestionBankFilters,
+  page: number,
+  limit: number
+): Promise<QuestionBankResult> => {
+  const safePage = Math.max(1, Number(page) || 1);
+  const safeLimit = Math.min(Math.max(1, Number(limit) || 20), 100);
+  const filterJson = buildScopeJson(filters);
+  const sort = (filters.sort ?? 'newest').trim().toLowerCase();
+  const direction = filters.direction === 'asc' ? 'asc' : 'desc';
+
+  const [pageResult, statsResult] = await Promise.all([
+    supabase.rpc('admin_question_bank_filter_page', {
+      p_filter: filterJson,
+      p_page: safePage,
+      p_limit: safeLimit,
+      p_sort: sort,
+      p_direction: direction,
+    }),
+    supabase.rpc('admin_question_bank_filter_stats', { p_filter: filterJson }),
+  ]);
+
+  if (pageResult.error) throw new Error(pageResult.error.message);
+  if (statsResult.error) throw new Error(statsResult.error.message);
+
+  const pageRows = (pageResult.data ?? []) as Array<{ question_id: string; total_count: number }>;
+  const ids = pageRows.map((row) => String(row.question_id));
+  const total = Number(pageRows[0]?.total_count ?? 0);
+  const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+
+  const pagination = {
+    page: safePage,
+    limit: safeLimit,
+    total,
+    totalPages,
+    hasNextPage: safePage < totalPages,
+    hasPreviousPage: safePage > 1,
+  };
+
+  if (ids.length === 0) {
+    return { data: [], pagination, stats: toStats(statsResult.data, total) };
+  }
+
+  const { data, error } = await supabase.from('questions').select(QUESTION_BANK_SELECT).in('id', ids);
+
+  if (error) throw new Error(error.message);
+
+  // The RPC decides the order; `in()` does not preserve it, so the rows are put
+  // back into the page order the SQL produced.
+  const order = new Map(ids.map((id, index) => [id, index]));
+  const rows = ((data ?? []) as Array<Record<string, unknown> & { id: unknown }>)
+    .slice()
+    .sort((left, right) => (order.get(String(left.id)) ?? 0) - (order.get(String(right.id)) ?? 0));
+
+  const withLevels = rows.map((row) => {
+    const { question_preparation_tracks, ...question } = row as typeof row & {
+      question_preparation_tracks?: unknown;
+    };
+
+    return { ...question, ...summarizeQuestionTracks(question_preparation_tracks) };
+  });
+
+  const withPreparation = await attachPreparationCategories(withLevels);
+
+  return {
+    data: withPreparation,
+    pagination,
+    stats: toStats(statsResult.data, total),
+  };
+};
+
 export const getFilteredQuestions = async (filters: QuestionBankFilters, page: number = 1, limit: number = 20): Promise<QuestionBankResult> => {
+  if (usesReferenceFilters(filters)) {
+    return getReferenceFilteredQuestions(filters, page, limit);
+  }
+
   const requestedPreparation = filters.preparation_category;
   const preparation =
     requestedPreparation && requestedPreparation !== 'all'

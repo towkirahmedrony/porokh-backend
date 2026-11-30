@@ -220,6 +220,15 @@ export const getQuestionsBank = catchAsync(async (req: Request, res: Response) =
     institution_id: req.query.institution_id as string,
     year: req.query.year as string,
     preparation_category: req.query.preparation_category as string,
+    // Admission scope: resolved against question_institution_references, so a
+    // question is counted once even when it holds several reference rows.
+    university_id: req.query.university_id as string,
+    admission_unit_id: req.query.admission_unit_id as string,
+    shift: req.query.shift as string,
+    exam_year_label: (req.query.exam_year_label ?? req.query.admission_year) as string,
+    issue: req.query.issue as string,
+    sort: req.query.sort as string,
+    direction: req.query.direction === 'asc' ? ('asc' as const) : ('desc' as const),
     track_ids: levelFilter.tracks,
     ...(attentionIds !== null ? { question_ids: attentionIds } : {}),
   };
