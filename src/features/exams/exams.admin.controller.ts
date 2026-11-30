@@ -29,6 +29,17 @@ export const getExamOverview = catchAsync(async (_req: Request, res: Response) =
   });
 });
 
+/** Exam counts per university and unit, for the breakdown card and the filters. */
+export const getExamScopeSummary = catchAsync(async (_req: Request, res: Response) => {
+  const result = await ExamAdminService.getScopeSummary();
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: 'Exam scope summary fetched',
+    data: result,
+  });
+});
+
 export const getExamDetails = catchAsync(async (req: Request, res: Response) => {
   const result = await ExamAdminService.getExamDetails(req.params.id);
   sendResponse(res, { statusCode: 200, success: true, data: result });
