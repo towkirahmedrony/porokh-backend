@@ -6,6 +6,11 @@ import * as institutionController from './institution.controller';
 import * as questionLevelController from './question.level.controller';
 import * as institutionService from './institution.service';
 import { requireAuth } from '../../middlewares/requireAuth';
+import {
+  getQuestionBankAnalytics,
+  getAdmissionScopeCatalog,
+  getQuestionPool,
+} from '../exams/exam.generation.controller';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
 import { PERMISSIONS } from '../../middlewares/authorization';
@@ -50,6 +55,13 @@ router.patch('/questions/:id/verifications/:stage', rbacGuard(['admin', 'moderat
 // Question Bank Routes
 // ==========================================
 router.get('/questions', rbacGuard(['admin', 'moderator']), requirePermission(PERMISSIONS.QUESTIONS_REVIEW), contentController.getQuestionsBank);
+
+// Question bank analytics: the dashboard, the cascading admission scope and the
+// per-subject eligible pool. Every number is counted in Postgres by an
+// admin-only RPC; none of these routes read a whole table into Node.
+router.get('/question-bank/analytics', rbacGuard(['admin', 'moderator']), requirePermission(PERMISSIONS.QUESTIONS_REVIEW), getQuestionBankAnalytics);
+router.get('/question-bank/scope-catalog', rbacGuard(['admin', 'moderator']), requirePermission(PERMISSIONS.QUESTIONS_REVIEW), getAdmissionScopeCatalog);
+router.get('/question-bank/pool', rbacGuard(['admin', 'moderator']), requirePermission(PERMISSIONS.QUESTIONS_REVIEW), getQuestionPool);
 
 // Level and track. The level is derived from the tracks, so these routes are the
 // only place an admin can override it, and every write is audit-logged.
