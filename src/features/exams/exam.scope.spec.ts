@@ -162,8 +162,13 @@ test('a university filter reads the unit embed and keeps the exact count', async
     parseExamAdminQuery({ university_id: UNIVERSITY_ID, status: 'all' })
   );
 
-  // The embed is in the select and the predicate targets the university.
-  assert.ok(state.selects[0].includes('admission_units(institution_id'));
+  // The embed must be inner-joined: PostgREST filters on a referenced table's
+  // column leave the parent row in place unless the select carries `!inner`, so
+  // a plain embed would return every paper under any university filter.
+  assert.ok(
+    state.selects[0].includes('admission_units!inner(institution_id'),
+    'the university filter needs admission_units!inner in the select'
+  );
   assert.deepEqual(
     state.filters.find((filter) => filter.column === 'admission_units.institution_id'),
     { column: 'admission_units.institution_id', value: UNIVERSITY_ID }

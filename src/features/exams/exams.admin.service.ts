@@ -59,13 +59,17 @@ const PAPER_LIST_COLUMNS = [
 /**
  * The same columns plus the paper's admission unit and its university.
  *
- * `admission_unit_id` is a foreign key to one row, so this many-to-one embed can
- * never multiply a paper the way the question reference table would; the exact
- * count stays exact.
+ * `!inner` is required, not decoration: PostgREST filters on a referenced
+ * table's column shape the embedded resource but leave the parent row in place
+ * unless the embed is inner-joined. Without it a Rajshahi filter would return
+ * every paper with a null-shaped unit instead of only Rajshahi's. The join is
+ * many-to-one, so inner-joining cannot multiply rows and the count stays exact.
+ * Papers with no unit are excluded under a university filter, which is correct:
+ * they belong to no university.
  */
 const PAPER_LIST_COLUMNS_WITH_UNIT = [
   PAPER_LIST_COLUMNS,
-  'admission_units(institution_id, code, name_bn, name_en)',
+  'admission_units!inner(institution_id, code, name_bn, name_en)',
 ].join(', ');
 
 /** Bounded reads used to enrich one list page without an N+1 query. */
