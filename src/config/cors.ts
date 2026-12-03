@@ -30,6 +30,17 @@ export const FIREBASE_HOSTING_ORIGINS = [
  */
 export const MARKETING_ORIGINS = ['https://proshno-nu.vercel.app'] as const;
 
+/**
+ * The white-label client demo of the student web app. It is a Vercel
+ * deployment of the same client, pointed at this API, so its origin has to
+ * pass the preflight. Any further deployment belongs in CLIENT_URL instead of
+ * this list.
+ */
+export const CLIENT_DEMO_ORIGINS = [
+  'https://parapoth.vercel.app',
+  'https://parapoth-porokhbd.vercel.app',
+] as const;
+
 /** Local tooling only: these must never widen the production allowlist. */
 export const LOCAL_DEV_ORIGINS = [
   'http://localhost:5173',
@@ -70,6 +81,7 @@ export const buildAllowedOrigins = ({
     ...CAPACITOR_ORIGINS,
     ...FIREBASE_HOSTING_ORIGINS,
     ...MARKETING_ORIGINS,
+    ...CLIENT_DEMO_ORIGINS,
     ...parseClientUrls(clientUrl),
   ];
 

@@ -33,6 +33,13 @@ test('deployed Firebase origins are allowed in production', () => {
   }
 });
 
+test('client demo deployment origins are allowed in production', () => {
+  const origins = buildAllowedOrigins({ clientUrl: '', nodeEnv: 'production' });
+  for (const origin of ['https://parapoth.vercel.app', 'https://parapoth-porokhbd.vercel.app']) {
+    assert.ok(origins.includes(origin), `${origin} must stay allowed`);
+  }
+});
+
 test('local development origins never widen the production allowlist', () => {
   const production = buildAllowedOrigins({ nodeEnv: 'production' });
   for (const origin of ['http://localhost:5173', 'http://localhost:5174', 'http://127.0.0.1:5174']) {
