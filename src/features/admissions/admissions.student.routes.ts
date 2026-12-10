@@ -14,6 +14,7 @@ const practiceLimit = rateLimit({
   windowMs: 60_000,
   max: 20,
   keyPrefix: 'admission-practice',
+  distributed: true,
 });
 
 // Unit content is read-only and normally fetched once per navigation. A

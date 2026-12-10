@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { createClient } from '@supabase/supabase-js';
 import { createHmac, randomInt, timingSafeEqual } from 'crypto';
+import { rateLimit } from '../../middlewares/rateLimit';
 
 const db = createClient(
   process.env.SUPABASE_URL as string,
@@ -10,6 +11,11 @@ const db = createClient(
 
 const router = Router();
 const OTP_TTL = 300;
+
+// The database RPC also enforces cooldowns; this is the outer per-user guard so
+// one account cannot hammer the SMS gateway or the verify RPC.
+const otpRequestLimit = rateLimit({ windowMs: 60_000, max: 5, keyPrefix: 'otp-request', distributed: true });
+const otpVerifyLimit = rateLimit({ windowMs: 60_000, max: 10, keyPrefix: 'otp-verify', distributed: true });
 const ONLINE_WINDOW_MS = 60_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -79,7 +85,7 @@ const VERIFY_MAP: Record<string, [number, object]> = {
 };
 
 // ইউজার: OTP চাওয়া
-router.post('/otp/request', requireUser, async (req: Request, res: Response) => {
+router.post('/otp/request', requireUser, otpRequestLimit, async (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId as string;
     const phone = normalizePhone(req.body?.phone);
@@ -108,7 +114,7 @@ router.post('/otp/request', requireUser, async (req: Request, res: Response) => 
 });
 
 // ইউজার: OTP মেলানো
-router.post('/otp/verify', requireUser, async (req: Request, res: Response) => {
+router.post('/otp/verify', requireUser, otpVerifyLimit, async (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId as string;
     const phone = normalizePhone(req.body?.phone);

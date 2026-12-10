@@ -3,6 +3,7 @@ import catchAsync from '../../lib/utils/catchAsync';
 import sendResponse from '../../lib/utils/response';
 import { ExamGenerationService } from './exam.generation.service';
 import { ExamTemplateService, parseTemplateInput } from './exam.templates.service';
+import { cache } from '../../lib/cache/cache';
 import { parseGenerationConfig } from './exam.generation';
 
 const adminId = (req: Request): string | null => {
@@ -19,7 +20,12 @@ export const getQuestionBankAnalytics = catchAsync(async (req: Request, res: Res
   const requested = Number(req.query.min_questions);
   const minQuestions = Number.isFinite(requested) && requested > 0 ? Math.min(Math.round(requested), 100000) : 50;
 
-  const result = await ExamGenerationService.analytics(minQuestions);
+  const result = await cache.readThrough(
+    'qbank',
+    `analytics:${minQuestions}`,
+    60,
+    () => ExamGenerationService.analytics(minQuestions)
+  );
 
   sendResponse(res, {
     statusCode: 200,
@@ -31,7 +37,12 @@ export const getQuestionBankAnalytics = catchAsync(async (req: Request, res: Res
 
 /** Admission units with their shifts and years, for cascading filters. */
 export const getAdmissionScopeCatalog = catchAsync(async (_req: Request, res: Response) => {
-  const result = await ExamGenerationService.scopeCatalog();
+  const result = await cache.readThrough(
+    'qbank',
+    'scope-catalog',
+    300,
+    () => ExamGenerationService.scopeCatalog()
+  );
 
   sendResponse(res, {
     statusCode: 200,

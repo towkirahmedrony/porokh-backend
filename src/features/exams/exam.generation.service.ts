@@ -17,6 +17,7 @@
 
 import { randomUUID } from 'crypto';
 import { supabase } from '../../config/supabase';
+import { cache } from '../../lib/cache/cache';
 import logger from '../../lib/utils/logger';
 import { ExamAuthoringError, MAX_EXAM_QUESTIONS } from './exam.authoring';
 import {
@@ -761,6 +762,8 @@ export class ExamGenerationService {
       published: config.is_published,
     });
 
+    await cache.deleteEntry('admission-unit', String(scope.admission_unit_id));
+
     return {
       ...(created ?? paperRow),
       is_published: config.is_published,
@@ -1014,6 +1017,8 @@ export class ExamGenerationService {
       removed: dropped.length,
       added: replacement.length,
     });
+
+    await cache.deleteEntry('admission-unit', String(paper.admission_unit_id));
 
     return {
       exam_id: examId,

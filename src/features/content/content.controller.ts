@@ -7,6 +7,7 @@ import * as questionLevelService from './question.level.service';
 import { resolveLevelFilter } from './question.level.controller';
 import catchAsync from '../../lib/utils/catchAsync';
 import sendResponse from '../../lib/utils/response';
+import { cache, cacheFingerprint } from '../../lib/cache/cache';
 import { AuditFilterParams } from './content.types';
 
 interface AuthReq extends Request { user?: { id: string }; userRole?: string }
@@ -60,6 +61,7 @@ export const createQuestion = catchAsync(async (req: AuthReq, res: Response) => 
     role: req.userRole,
     userId: req.user?.id,
   });
+  await cache.invalidateDomain('qbank');
   sendResponse(res, { statusCode: 201, success: true, message: 'Question saved', data: newQuestion });
 });
 
@@ -73,6 +75,7 @@ export const bulkCreateQuestions = catchAsync(async (req: AuthReq, res: Response
   const result = await questionService.saveBulkQuestions(questions, req.user?.id, {
     role: req.userRole,
   });
+  await cache.invalidateDomain('qbank');
   sendResponse(res, { statusCode: 201, success: true, message: `${result.length} questions uploaded successfully`, data: result });
 });
 
@@ -99,6 +102,8 @@ export const importQuestions = catchAsync(async (req: AuthReq, res: Response) =>
       ? body.subject_labels.filter((label): label is string => typeof label === 'string')
       : [],
   });
+
+  if (!result.dry_run) await cache.invalidateDomain('qbank');
 
   sendResponse(res, {
     statusCode: result.dry_run ? 200 : 201,
@@ -128,11 +133,13 @@ export const updateQuestion = catchAsync(async (req: AuthReq, res: Response) => 
     role: req.userRole,
     userId: req.user?.id,
   });
+  await cache.invalidateDomain('qbank');
   sendResponse(res, { statusCode: 200, success: true, message: 'Question updated', data: result });
 });
 
 export const deleteQuestion = catchAsync(async (req: Request, res: Response) => {
   await contentService.deleteQuestion(req.params.id);
+  await cache.invalidateDomain('qbank');
   sendResponse(res, { statusCode: 200, success: true, message: 'Question soft deleted successfully' });
 });
 
@@ -143,6 +150,7 @@ export const getAiReviewQueue = catchAsync(async (req: Request, res: Response) =
 
 export const reviewQuestion = catchAsync(async (req: AuthReq, res: Response) => {
   const result = await contentService.reviewQuestion(req.params.id, req.body.status, req.user?.id!);
+  await cache.invalidateDomain('qbank');
   sendResponse(res, { statusCode: 200, success: true, message: `Question marked as ${req.body.status}`, data: result });
 });
 
@@ -176,6 +184,7 @@ export const updateAuditQuestionStatus = catchAsync(async (req: AuthReq, res: Re
     }
 
     const result = await contentService.updateQuestionAuditStatus(id, status, notes, req.user?.id!);
+    await cache.invalidateDomain('qbank');
     sendResponse(res, { statusCode: 200, success: true, message: `Question audit status updated to ${status}`, data: result });
 });
 
@@ -233,11 +242,21 @@ export const getQuestionsBank = catchAsync(async (req: Request, res: Response) =
     ...(attentionIds !== null ? { question_ids: attentionIds } : {}),
   };
 
-  const result = await questionService.getFilteredQuestions(filters, page, limit);
+  // Staff-only, shared response. Filters are hashed so search text never
+  // becomes a Redis key; TTL keeps authoring changes visible within 30 seconds
+  // and question writes invalidate the domain immediately.
+  const result = await cache.readThrough(
+    'qbank',
+    `list:${cacheFingerprint({ filters, page, limit })}`,
+    60,
+    () => questionService.getFilteredQuestions(filters, page, limit)
+  );
+
   sendResponse(res, { statusCode: 200, success: true, message: 'Question bank fetched successfully', data: result });
 });
 
 export const hardDeleteQuestion = catchAsync(async (req: Request, res: Response) => {
   await contentService.hardDeleteQuestion(req.params.id, (req as any).user?.id);
+  await cache.invalidateDomain('qbank');
   sendResponse(res, { statusCode: 200, success: true, message: 'Question permanently deleted' });
 });

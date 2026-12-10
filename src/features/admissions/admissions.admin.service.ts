@@ -1,4 +1,5 @@
 import { supabase } from '../../config/supabase';
+import { cache } from '../../lib/cache/cache';
 import { recordAdminAudit } from '../../lib/utils/adminAudit';
 import {
   ADMISSION_ERROR_CODES,
@@ -12,6 +13,15 @@ import {
 
 type AnyObject = Record<string, any>;
 type AdmissionDb = typeof supabase;
+
+/** Unit edits change the student screen, the editor list, and the scope catalog. */
+const invalidateUnitCaches = async (unitId: string, institutionId: string): Promise<void> => {
+  await Promise.all([
+    cache.deleteEntry('admission-unit', unitId),
+    cache.deleteEntry('admission-units', institutionId),
+    cache.deleteEntry('qbank', 'scope-catalog'),
+  ]);
+};
 
 const UNIVERSITY_COLUMNS =
   'id, name_bn, name_en, code, type, is_active, display_order';
@@ -279,6 +289,7 @@ export class AdmissionAdminService {
       'admission_units',
       String(data.id)
     );
+    await invalidateUnitCaches(String(data.id), String(universityId));
 
     return { ...data, paper_count: 0 };
   }
@@ -326,6 +337,7 @@ export class AdmissionAdminService {
       'admission_units',
       unitId
     );
+    await invalidateUnitCaches(unitId, String(unit.institution_id));
 
     return withPaperCount(data, counts);
   }
@@ -364,6 +376,7 @@ export class AdmissionAdminService {
       'admission_units',
       unitId
     );
+    await invalidateUnitCaches(unitId, String(unit.institution_id));
 
     return withPaperCount(data, counts);
   }
@@ -417,6 +430,7 @@ export class AdmissionAdminService {
       'admission_units',
       unitId
     );
+    await invalidateUnitCaches(unitId, String(unit.institution_id));
 
     return withPaperCount(data, new Map());
   }

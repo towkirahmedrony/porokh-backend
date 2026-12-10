@@ -89,3 +89,80 @@ test('tracked buckets stay bounded under many distinct clients', () => {
   limiter(makeReq('fresh-user'), res, () => { passed += 1; });
   assert.equal(passed, 1);
 });
+
+/** Resolves when the middleware either calls next() or sends the 429 body. */
+const runLimiter = (
+  limiter: any,
+  req: any,
+  res: any,
+  onNext: () => void = () => undefined
+): Promise<void> =>
+  new Promise((resolve) => {
+    const send = res.json.bind(res);
+    res.json = (payload: any) => {
+      send(payload);
+      resolve();
+      return res;
+    };
+    limiter(req, res, () => {
+      onNext();
+      resolve();
+    });
+  });
+
+test('when the shared limiter is down the local limiter still blocks abuse', async () => {
+  const limiter = rateLimit(
+    { windowMs: 60_000, max: 2, keyPrefix: 'remote-down', distributed: true },
+    {
+      remote: async () => ({ available: false, allowed: true, count: 0, retryAfterSec: 0 }),
+    }
+  );
+  let passed = 0;
+
+  await runLimiter(limiter, makeReq('user-r1'), makeRes(), () => { passed += 1; });
+  await runLimiter(limiter, makeReq('user-r1'), makeRes(), () => { passed += 1; });
+
+  const res = makeRes();
+  await runLimiter(limiter, makeReq('user-r1'), res, () => { passed += 1; });
+
+  assert.equal(passed, 2);
+  assert.equal(res.statusCode, 429);
+});
+
+test('a shared-limiter rejection returns 429 even when the local bucket is under the limit', async () => {
+  const limiter = rateLimit(
+    { windowMs: 60_000, max: 10, keyPrefix: 'remote-block', distributed: true },
+    {
+      remote: async () => ({ available: true, allowed: false, count: 99, retryAfterSec: 17 }),
+    }
+  );
+  let passed = 0;
+  const res = makeRes();
+
+  await runLimiter(limiter, makeReq('user-r2'), res, () => { passed += 1; });
+
+  assert.equal(passed, 0);
+  assert.equal(res.statusCode, 429);
+  assert.equal(res.headers['Retry-After'], '17');
+});
+
+test('a shared-limiter error falls back to the local decision instead of failing the request', async () => {
+  const limiter = rateLimit(
+    { windowMs: 60_000, max: 10, keyPrefix: 'remote-error', distributed: true },
+    {
+      remote: async () => {
+        throw new Error('upstash timeout');
+      },
+    }
+  );
+  let passed = 0;
+
+  await runLimiter(limiter, makeReq('user-r3'), makeRes(), () => { passed += 1; });
+
+  assert.equal(rateLimitStats().rejected, 0);
+  assert.equal(passed, 1);
+
+  // A second request still reaches the handler; the error was ignored.
+  await runLimiter(limiter, makeReq('user-r3'), makeRes(), () => { passed += 1; });
+  assert.equal(passed, 2);
+});

@@ -15,6 +15,15 @@ router.get('/theme-config', SystemController.getThemeConfig);
 // Published website/OTA identities plus the active update policy.
 router.get('/version-status', SystemController.getVersionStatus);
 
+// Optional-cache telemetry: admin-only, snapshot-only, never on /health.
+router.get(
+  '/cache-stats',
+  requireAuth,
+  rbacGuard(['admin']),
+  requirePermission(PERMISSIONS.SETTINGS_MANAGE),
+  SystemController.getCacheStats
+);
+
 // সব কনফিগ বা নির্দিষ্ট কী দিয়ে কনফিগ আনা
 router.get('/configs', SystemController.getAppConfigs);
 router.get('/configs/:key', SystemController.getAppConfigs);
