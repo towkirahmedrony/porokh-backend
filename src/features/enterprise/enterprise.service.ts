@@ -161,6 +161,39 @@ const REPORT_MAX_ROWS = 10000;
 // Rows currently being generated in this process, so a list poll cannot
 // queue the same export twice.
 const reportsInFlight = new Set<number>();
+// Failed rows auto-retried once per process lifetime (i.e. once per deploy),
+// keyed by row id, so a persistent failure cannot loop on every list poll.
+const failedReportRetriesAttempted = new Set<number>();
+
+/**
+ * Makes sure the private export bucket exists, creating it with the service
+ * role when the migration has not been applied yet. Without this, every
+ * upload fails with "Bucket not found" and every export lands in `failed`.
+ * The promise is cached (and cleared on failure) so concurrent exports
+ * create/check the bucket only once per process.
+ */
+let reportBucketReady: Promise<void> | null = null;
+const ensureReportBucket = (): Promise<void> => {
+  reportBucketReady ??= (async () => {
+    const { data: buckets, error: listError } = await supabaseAdmin.storage.listBuckets();
+    if (listError) throw new Error(listError.message);
+    if (buckets.some((bucket) => bucket.name === REPORT_BUCKET)) return;
+
+    const { error: createError } = await supabaseAdmin.storage.createBucket(REPORT_BUCKET, {
+      public: false,
+      fileSizeLimit: '10MB',
+      allowedMimeTypes: ['text/csv', 'application/csv', 'text/plain'],
+    });
+    // A concurrent creator (another instance) winning the race is fine.
+    if (createError && !/already exists/i.test(createError.message)) {
+      throw new Error(createError.message);
+    }
+  })().catch((err) => {
+    reportBucketReady = null;
+    throw err;
+  });
+  return reportBucketReady;
+};
 
 type ReportExportRow = {
   id: number;
@@ -244,6 +277,8 @@ export const processReportExport = async (
   if (reportsInFlight.has(reportId)) return;
   reportsInFlight.add(reportId);
   try {
+    await ensureReportBucket();
+
     await supabaseAdmin
       .from('report_exports')
       .update({ status: 'processing' })
@@ -299,9 +334,17 @@ export const fetchReports = async () => {
   // Self-heal rows left `pending`/`processing` before generation existed (or
   // by a crashed run): listing the exports re-queues them instead of
   // stranding them. The in-flight guard in processReportExport makes this
-  // safe to call on every poll.
+  // safe to call on every poll. Rows already marked `failed` (e.g. by the
+  // missing-bucket bug) get exactly one retry per process/deploy, so a fix
+  // landing in a deploy revives them without looping forever if they fail
+  // again.
   for (const row of rows) {
-    if (row.status === 'pending' || row.status === 'processing') queueReportGeneration(row);
+    if (row.status === 'pending' || row.status === 'processing') {
+      queueReportGeneration(row);
+    } else if (row.status === 'failed' && !failedReportRetriesAttempted.has(row.id)) {
+      failedReportRetriesAttempted.add(row.id);
+      queueReportGeneration(row);
+    }
   }
 
   // `file_url` holds a Storage path; hand the client a signed URL per row.
