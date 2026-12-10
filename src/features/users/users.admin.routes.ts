@@ -15,12 +15,12 @@ import {
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 const router = Router();
 
 router.use(requireAuth);
-router.use(rbacGuard(['admin']), requirePermission(PERMISSIONS.USER_READ));
+router.use(rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.USER_READ));
 
 /**
  * Order matters: the literal paths are declared before `/:userId/...` so a user

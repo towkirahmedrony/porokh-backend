@@ -21,12 +21,12 @@ import {
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 const router = Router();
 
 // প্রোডাকশনে যাওয়ার সময় এই মিডলওয়্যারগুলো আনকমেন্ট করে দেবেন
-router.use(requireAuth, rbacGuard(['admin']), requirePermission(PERMISSIONS.EXAMS_MANAGE));
+router.use(requireAuth, rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.EXAMS_MANAGE));
 
 // জেনারেল রাউটস
 router.get('/', getAllExams);

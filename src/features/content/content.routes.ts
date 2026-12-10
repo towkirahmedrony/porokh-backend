@@ -13,7 +13,7 @@ import {
 } from '../exams/exam.generation.controller';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 import catchAsync from '../../lib/utils/catchAsync';
 import sendResponse from '../../lib/utils/response';
 
@@ -32,16 +32,16 @@ router.get('/institutions', rbacGuard(['admin', 'moderator', 'teacher']), catchA
 
 router.get('/institutions/:id/admission-units', rbacGuard(['admin', 'moderator', 'editor', 'teacher']), institutionController.getInstitutionAdmissionUnits);
 
-router.post('/institutions', rbacGuard(['admin']), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), institutionController.createInstitution);
-router.put('/institutions/:id', rbacGuard(['admin']), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), institutionController.updateInstitution);
-router.delete('/institutions/:id', rbacGuard(['admin']), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), institutionController.deleteInstitution);
+router.post('/institutions', rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), institutionController.createInstitution);
+router.put('/institutions/:id', rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), institutionController.updateInstitution);
+router.delete('/institutions/:id', rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), institutionController.deleteInstitution);
 
 router.get('/curriculum', contentController.getCurriculumTree);
 router.get('/taxonomy/subjects', contentController.getTaxonomySubjects);
 router.get('/taxonomy/chapters', contentController.getTaxonomyChapters);
 router.get('/taxonomy/topics', contentController.getTaxonomyTopics);
 
-router.post('/curriculum/manage', rbacGuard(['admin']), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), contentController.manageCurriculum);
+router.post('/curriculum/manage', rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), contentController.manageCurriculum);
 
 router.post('/comprehensions', rbacGuard(['admin', 'editor', 'teacher']), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), contentController.createComprehension);
 router.get('/comprehensions/search', rbacGuard(['admin', 'editor', 'teacher']), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), contentController.searchComprehensions);
@@ -67,9 +67,9 @@ router.get('/question-bank/pool', rbacGuard(['admin', 'moderator']), requirePerm
 // only place an admin can override it, and every write is audit-logged.
 router.get('/questions/level-report', rbacGuard(['admin', 'moderator']), requirePermission(PERMISSIONS.QUESTIONS_REVIEW), questionLevelController.getQuestionLevelReport);
 router.get('/questions/:id/tracks', rbacGuard(['admin', 'moderator']), requirePermission(PERMISSIONS.QUESTIONS_REVIEW), questionLevelController.getQuestionTracks);
-router.put('/questions/:id/tracks', rbacGuard(['admin']), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), questionLevelController.updateQuestionTracks);
-router.post('/questions/tracks/bulk', rbacGuard(['admin']), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), questionLevelController.bulkUpdateQuestionTracks);
-router.delete('/questions/:id/hard', rbacGuard(['admin']), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), contentController.hardDeleteQuestion);
+router.put('/questions/:id/tracks', rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), questionLevelController.updateQuestionTracks);
+router.post('/questions/tracks/bulk', rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), questionLevelController.bulkUpdateQuestionTracks);
+router.delete('/questions/:id/hard', rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), contentController.hardDeleteQuestion);
 
 router.post('/questions', rbacGuard(['admin', 'editor', 'teacher']), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), contentController.createQuestion);
 router.post('/questions/bulk', rbacGuard(['admin', 'editor', 'teacher']), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), contentController.bulkCreateQuestions);
@@ -90,6 +90,6 @@ router.delete('/questions/:id', rbacGuard(['admin', 'moderator']), requirePermis
 router.get('/ai-review-queue', rbacGuard(['admin', 'moderator']), requirePermission(PERMISSIONS.QUESTIONS_REVIEW), contentController.getAiReviewQueue);
 router.post('/ai-review-queue/:id/review', rbacGuard(['admin', 'moderator']), requirePermission(PERMISSIONS.QUESTIONS_REVIEW), contentController.reviewQuestion);
 
-router.post('/search-index/sync', rbacGuard(['admin']), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), contentController.syncSearchIndex);
+router.post('/search-index/sync', rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), contentController.syncSearchIndex);
 
 export default router;

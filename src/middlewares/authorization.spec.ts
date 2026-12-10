@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canAssignRole, isCanonicalRole, PERMISSIONS, roleCanAccessRoute } from './authorization';
+import { canAssignRole, isCanonicalRole, isStaffRole, PERMISSIONS, roleCanAccessRoute, STAFF_ROLES } from './authorization';
 
 test('canonical role set contains exactly the six supported role identifiers', () => {
   const expected = ['super_admin', 'admin', 'moderator', 'editor', 'teacher', 'student'];
@@ -36,4 +36,11 @@ test('Admin may assign staff roles but not Admin or Super Admin; self-assignment
   assert.equal(canAssignRole('student', 'teacher', false), false);
   assert.equal(canAssignRole('teacher', 'admin', false), false);
   assert.equal(canAssignRole('super_admin', 'super_admin', false), true);
+});
+
+test('staff roles are every canonical role except student', () => {
+  assert.deepEqual([...STAFF_ROLES], ['super_admin', 'admin', 'moderator', 'editor', 'teacher']);
+  for (const role of STAFF_ROLES) assert.equal(isStaffRole(role), true);
+  assert.equal(isStaffRole('student'), false);
+  assert.equal(isStaffRole('unknown'), false);
 });

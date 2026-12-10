@@ -3,14 +3,14 @@ import * as communityAdminController from './community.admin.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import rbacGuard from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 const router = Router();
 router.use(requireAuth);
 
 const reviewGuard = [rbacGuard(['admin', 'moderator']), requirePermission(PERMISSIONS.MODERATION_REVIEW)];
 const actionGuard = [rbacGuard(['admin', 'moderator']), requirePermission(PERMISSIONS.MODERATION_ACTION)];
-const settingsGuard = [rbacGuard(['admin']), requirePermission(PERMISSIONS.SETTINGS_MANAGE)];
+const settingsGuard = [rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.SETTINGS_MANAGE)];
 
 router.get('/overview', ...reviewGuard, communityAdminController.getOverview);
 router.get('/flagged-chats', ...reviewGuard, communityAdminController.getFlaggedChats);

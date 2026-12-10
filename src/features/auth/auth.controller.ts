@@ -1,11 +1,16 @@
 import { Request, Response } from 'express';
-import { ADMIN_ROLES, authService } from './auth.service';
+import { STAFF_ROLES, authService } from './auth.service';
 import speakeasy from 'speakeasy';
 import QRCode from 'qrcode';
 import crypto from 'crypto';
 
-const isAdminRole = (role: string): boolean =>
-  (ADMIN_ROLES as readonly string[]).includes(role);
+/**
+ * Any staff role (super_admin/admin/moderator/editor/teacher) may sign in to
+ * the admin panel. Students may not. What a staff account can actually do is
+ * enforced per endpoint by requirePermission against role_permissions.
+ */
+const isStaffRole = (role: string): boolean =>
+  (STAFF_ROLES as readonly string[]).includes(role);
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LENGTH = 8;
@@ -240,9 +245,9 @@ export const authController = {
       const userId = auth.user.id;
       const role = await authService.getUserRole(userId);
 
-      if (!isAdminRole(role)) {
+      if (!isStaffRole(role)) {
         await authService.revokeSession(auth.session.access_token);
-        return res.status(403).json({ error: 'Administrator access required' });
+        return res.status(403).json({ error: 'Staff access required. Student accounts cannot use the staff panel.' });
       }
 
       const adminProfile = await authService.getProfile(userId);
@@ -301,8 +306,8 @@ export const authController = {
 
       const role = await authService.getUserRole(userId);
 
-      if (!isAdminRole(role)) {
-        return res.status(403).json({ error: 'Administrator access required' });
+      if (!isStaffRole(role)) {
+        return res.status(403).json({ error: 'Staff access required. Student accounts cannot use the staff panel.' });
       }
 
       const secret = await authService.get2FASecret(userId);

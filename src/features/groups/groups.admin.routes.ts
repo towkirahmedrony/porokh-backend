@@ -3,7 +3,7 @@ import * as controller from './groups.admin.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 const router = Router();
 
@@ -11,7 +11,7 @@ router.use(requireAuth);
 
 // All group administration is Admin/Super Admin only. Moderators keep their
 // community moderation surface but cannot create, archive or mutate groups.
-router.use(rbacGuard(['admin']), requirePermission(PERMISSIONS.SETTINGS_MANAGE));
+router.use(rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.SETTINGS_MANAGE));
 
 router.get('/', controller.getGroups);
 router.get('/stats', controller.getGroupStats);

@@ -3,13 +3,13 @@ import { createBatch, getBatches, updateBatch } from './hscBatches.admin.control
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 import { rateLimit } from '../../middlewares/rateLimit';
 
 const router = Router();
 
 router.use(requireAuth);
-router.use(rbacGuard(['admin', 'super_admin']), requirePermission(PERMISSIONS.SETTINGS_MANAGE));
+router.use(rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.SETTINGS_MANAGE));
 
 const readLimit = rateLimit({ windowMs: 60_000, max: 60, keyPrefix: 'hsc-batches-read' });
 const writeLimit = rateLimit({ windowMs: 60_000, max: 20, keyPrefix: 'hsc-batches-write' });

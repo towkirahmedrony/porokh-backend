@@ -3,7 +3,7 @@ import * as SystemController from './system.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 const router = Router();
 
@@ -22,7 +22,7 @@ router.get('/configs/:key', SystemController.getAppConfigs);
 // ==========================================
 // Admin guarded routes
 // ==========================================
-const adminGuard = [requireAuth, rbacGuard(['admin', 'super_admin']), requirePermission(PERMISSIONS.SETTINGS_MANAGE)];
+const adminGuard = [requireAuth, rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.SETTINGS_MANAGE)];
 
 router.post('/request-otp', adminGuard, SystemController.requestAdminOTP);
 

@@ -3,7 +3,7 @@ import * as ReleaseController from './releases.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 /**
  * Public release surface. Read-only and unauthenticated on purpose: the APK is
@@ -25,7 +25,7 @@ publicReleaseRoutes.get('/', ReleaseController.getReleaseHistory);
 const adminReleaseRoutes = Router();
 adminReleaseRoutes.use(
   requireAuth,
-  rbacGuard(['admin', 'super_admin']),
+  rbacGuard([...STAFF_ROLES]),
   requirePermission(PERMISSIONS.SETTINGS_MANAGE)
 );
 

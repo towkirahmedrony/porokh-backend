@@ -3,7 +3,7 @@ import * as financeController from './finance.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 const router = Router();
 
@@ -18,7 +18,7 @@ router.post('/payments/claim', requireAuth, financeController.submitPaymentClaim
 // 💻 ADMIN PANEL ROUTES (Protected)
 // ==========================================
 // Apply admin guards for the routes below
-const adminMiddleware = [requireAuth, rbacGuard(['admin']), requirePermission(PERMISSIONS.QUOTAS_MANAGE)];
+const adminMiddleware = [requireAuth, rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUOTAS_MANAGE)];
 
 // Coin Economy Dashboard
 router.get('/coins/stats', adminMiddleware, financeController.getCoinEconomyStats);

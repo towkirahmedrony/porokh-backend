@@ -3,16 +3,17 @@ import { getActivity, getAnalytics, getHealth, getOverview } from './dashboard.a
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 const router = Router();
 
-// Every dashboard aggregate is served to admins only. Analytics permission is
-// checked against role_permissions, and the audit feed additionally requires
-// the audit-log permission so a limited admin never sees another admin's trail.
+// Staff roles may reach this router; the analytics permission (checked
+// against role_permissions) decides who actually sees aggregates, and the
+// audit feed additionally requires the audit-log permission so a limited
+// staff account never sees another account's trail.
 router.use(
   requireAuth,
-  rbacGuard(['admin', 'super_admin']),
+  rbacGuard([...STAFF_ROLES]),
   requirePermission(PERMISSIONS.ANALYTICS_READ)
 );
 

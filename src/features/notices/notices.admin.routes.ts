@@ -3,14 +3,14 @@ import * as NoticeAdminController from './notices.admin.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 const router = Router();
 
 // Same admin surface as the existing notifications admin routes.
 router.use(
   requireAuth,
-  rbacGuard(['admin', 'super_admin']),
+  rbacGuard([...STAFF_ROLES]),
   requirePermission(PERMISSIONS.USER_MANAGE)
 );
 

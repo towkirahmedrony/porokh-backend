@@ -3,7 +3,7 @@ import * as AdmissionAdminController from './admissions.admin.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 const router = Router();
 
@@ -11,7 +11,7 @@ const router = Router();
 // authoring. requireAuth -> canonical admin role -> exams.manage permission.
 router.use(
   requireAuth,
-  rbacGuard(['admin']),
+  rbacGuard([...STAFF_ROLES]),
   requirePermission(PERMISSIONS.EXAMS_MANAGE)
 );
 

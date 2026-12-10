@@ -3,13 +3,13 @@ import * as SupportAdminController from './support.admin.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 const router = Router();
 
 router.use(
   requireAuth,
-  rbacGuard(['admin', 'super_admin']),
+  rbacGuard([...STAFF_ROLES]),
   requirePermission(PERMISSIONS.USER_MANAGE)
 );
 

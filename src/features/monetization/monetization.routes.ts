@@ -6,13 +6,13 @@ import * as monetizationController from './monetization.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 const router = Router();
 
 // এই রাউটগুলো মূলত এডমিনদের জন্য
 router.use(requireAuth);
-router.use(rbacGuard(['admin']), requirePermission(PERMISSIONS.QUOTAS_MANAGE));
+router.use(rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUOTAS_MANAGE));
 
 // Plans
 router.route('/plans')

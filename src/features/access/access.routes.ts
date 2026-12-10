@@ -3,14 +3,14 @@ import * as accessController from './access.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 const userAccessRouter = Router();
 userAccessRouter.get('/', requireAuth, accessController.getMyAccess);
 
 const adminAccessRouter = Router();
 adminAccessRouter.use(requireAuth);
-adminAccessRouter.use(rbacGuard(['admin']), requirePermission(PERMISSIONS.QUOTAS_MANAGE));
+adminAccessRouter.use(rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUOTAS_MANAGE));
 
 adminAccessRouter.get('/quotas', accessController.getQuotas);
 adminAccessRouter.patch('/quotas/:feature', accessController.updateQuota);

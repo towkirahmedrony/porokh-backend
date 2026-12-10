@@ -5,8 +5,11 @@ import { createUserSupabaseClient } from '../../config/userSupabase';
 import { Profile } from './auth.types';
 import crypto from 'crypto';
 
-/** Roles that may use the administrator login flow. */
+/** Roles that may use the administrator login flow (kept for compatibility). */
 export const ADMIN_ROLES = ['admin', 'super_admin'] as const;
+
+/** Every staff role may sign in to the admin panel; actions are then gated per-endpoint by role_permissions. */
+export const STAFF_ROLES = ['super_admin', 'admin', 'moderator', 'editor', 'teacher'] as const;
 
 /** A pending 2FA login challenge is single-use and expires after 5 minutes. */
 export const LOGIN_CHALLENGE_TTL_MS = 5 * 60 * 1000;
@@ -43,7 +46,8 @@ export const authService = {
   },
 
   async getUserRole(userId: string): Promise<string> {
-    const { data, error } = await supabase.from('user_roles').select('role').eq('user_id', userId).eq('is_active', true).single();
+    const { data, error } = await supabase.from('user_roles').select('role').eq('user_id', userId).eq('is_active', true)
+      .order('created_at', { ascending: false }).limit(1).maybeSingle();
     if (error) return 'student'; // Default role fallback
     return data?.role || 'student';
   },

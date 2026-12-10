@@ -2,7 +2,7 @@ import { Router } from 'express';
 import * as enterpriseController from './enterprise.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import rbacGuard from '../../middlewares/rbacGuard';
-import { PERMISSIONS } from '../../middlewares/authorization';
+import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 import { requirePermission } from '../../middlewares/requirePermission';
 import { requireReportExporter } from '../../middlewares/requireReportExporter';
 
@@ -25,7 +25,7 @@ router.get('/feature-flags/me', requireAuth, enterpriseController.getMyFeatureFl
 
 router.use(
   requireAuth,
-  rbacGuard(['admin', 'super_admin']),
+  rbacGuard([...STAFF_ROLES]),
   requirePermission(PERMISSIONS.ENTERPRISE_MANAGE),
 );
 

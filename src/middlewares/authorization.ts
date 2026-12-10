@@ -27,6 +27,19 @@ export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
 export const isCanonicalRole = (role: string): role is CanonicalRole =>
   (CANONICAL_ROLES as readonly string[]).includes(role);
 
+/**
+ * Every non-student role. Staff (management) accounts may sign in to the
+ * admin panel; what each role may actually do is decided by the
+ * role_permissions matrix via requirePermission, not by these coarse
+ * route role lists. Students are the only canonical role excluded.
+ */
+export const STAFF_ROLES: readonly CanonicalRole[] = [
+  'super_admin', 'admin', 'moderator', 'editor', 'teacher',
+];
+
+export const isStaffRole = (role: string): role is (typeof STAFF_ROLES)[number] =>
+  (STAFF_ROLES as readonly string[]).includes(role);
+
 export const roleCanAccessRoute = (role: CanonicalRole, allowedRoles: readonly string[]): boolean =>
   role === 'super_admin' || allowedRoles.includes(role);
 
