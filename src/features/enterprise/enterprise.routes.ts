@@ -18,6 +18,11 @@ const reportAccess = [requireAuth, rbacGuard(['admin', 'moderator', 'super_admin
 router.get('/reports', ...reportAccess, enterpriseController.getReports);
 router.post('/reports/request', ...reportAccess, enterpriseController.requestReport);
 
+// Student-facing flag check: any signed-in student may ask which flags are
+// on for them. Registered before the admin-only guard below, like reports;
+// the payload is already evaluated per student, so it leaks no rules.
+router.get('/feature-flags/me', requireAuth, enterpriseController.getMyFeatureFlags);
+
 router.use(
   requireAuth,
   rbacGuard(['admin', 'super_admin']),
@@ -33,6 +38,7 @@ router.get('/sessions', rbacGuard(['super_admin']), enterpriseController.getActi
 router.delete('/sessions/:id', rbacGuard(['super_admin']), enterpriseController.revokeSession);
 router.get('/audit-logs', rbacGuard(['super_admin']), enterpriseController.getSecurityAuditLogs);
 router.get('/feature-flags', requirePermission(PERMISSIONS.SETTINGS_MANAGE), enterpriseController.getFeatureFlags);
+router.post('/feature-flags', requirePermission(PERMISSIONS.SETTINGS_MANAGE), enterpriseController.createFeatureFlag);
 router.put('/feature-flags/:key', requirePermission(PERMISSIONS.SETTINGS_MANAGE), enterpriseController.toggleFeatureFlag);
 // Allowlist management: super admin only, on top of the chain above.
 router.get('/reports/grants', rbacGuard(['super_admin']), enterpriseController.getReportGrants);

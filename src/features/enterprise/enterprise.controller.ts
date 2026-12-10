@@ -52,6 +52,37 @@ export const getFeatureFlags = catchAsync(async (req: Request, res: Response) =>
   sendResponse(res, { statusCode: 200, success: true, message: 'Feature flags retrieved', data: flags });
 });
 
+export const getMyFeatureFlags = catchAsync(async (req: Request, res: Response) => {
+  const flags = await enterpriseService.fetchMyFeatureFlags((req as any).user.id);
+  sendResponse(res, { statusCode: 200, success: true, message: 'Feature flags evaluated', data: flags });
+});
+
+export const createFeatureFlag = catchAsync(async (req: Request, res: Response) => {
+  const rawKey = typeof req.body?.key === 'string' ? req.body.key.trim().toLowerCase() : '';
+  const { rules, is_enabled } = req.body ?? {};
+  if (!/^[a-z][a-z0-9_]*$/.test(rawKey)) {
+    return sendResponse(res, {
+      statusCode: 400, success: false,
+      message: 'Flag key must use lowercase letters, numbers and underscores only, starting with a letter',
+    });
+  }
+  if (rules != null && (typeof rules !== 'object' || Array.isArray(rules))) {
+    return sendResponse(res, { statusCode: 400, success: false, message: 'Targeting rules must be a JSON object' });
+  }
+  if (is_enabled != null && typeof is_enabled !== 'boolean') {
+    return sendResponse(res, { statusCode: 400, success: false, message: 'is_enabled must be true or false' });
+  }
+  try {
+    const flag = await enterpriseService.createFeatureFlag(rawKey, rules ?? {}, is_enabled ?? false);
+    return sendResponse(res, { statusCode: 201, success: true, message: 'Feature flag created', data: flag });
+  } catch (err) {
+    if (err instanceof Error && /already exists/.test(err.message)) {
+      return sendResponse(res, { statusCode: 409, success: false, message: err.message });
+    }
+    throw err;
+  }
+});
+
 export const toggleFeatureFlag = catchAsync(async (req: Request, res: Response) => {
   const { key } = req.params;
   const { is_enabled } = req.body;

@@ -15,6 +15,7 @@ import {
   type ReportGrant,
   type ReportType,
 } from './enterprise.reports.core';
+import { evaluateFeatureFlags, type StudentFlagProfile } from './featureFlags.core';
 
 // ==========================================
 // 1. Staff & RBAC Management
@@ -144,6 +145,45 @@ export const fetchSecurityLogs = async (accessToken: string) => {
 export const fetchFeatureFlags = async () => {
   const { data, error } = await supabase.from('feature_flags').select('*');
   if (error) throw new Error(error.message);
+  return data;
+};
+
+/**
+ * Student-facing view: every flag evaluated against this student's own
+ * profile (batch/goal/group) and rollout bucket. Identity comes from the
+ * bearer token via requireAuth — the client never sends a user id.
+ * A profile read failure degrades to "no profile fields": untargeted flags
+ * still work, targeted ones fail closed.
+ */
+export const fetchMyFeatureFlags = async (userId: string) => {
+  const flags = await fetchFeatureFlags();
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('hsc_batch, study_goal, hsc_group')
+    .eq('id', userId)
+    .maybeSingle();
+  const studentProfile: StudentFlagProfile = {
+    hsc_batch: (profile as { hsc_batch?: string | null } | null)?.hsc_batch ?? null,
+    study_goal: (profile as { study_goal?: string | null } | null)?.study_goal ?? null,
+    hsc_group: (profile as { hsc_group?: string | null } | null)?.hsc_group ?? null,
+  };
+  return evaluateFeatureFlags(flags ?? [], studentProfile, userId);
+};
+
+export const createFeatureFlag = async (
+  key: string,
+  rules: Record<string, unknown> | null,
+  is_enabled = false,
+) => {
+  const { data, error } = await supabase.from('feature_flags')
+    .insert({ key, rules, is_enabled, updated_at: new Date().toISOString() }).select().single();
+  if (error) {
+    // 23505 = same flag key already in the table.
+    if ((error as { code?: string }).code === '23505') {
+      throw new Error(`A feature flag named "${key}" already exists`);
+    }
+    throw new Error(error.message);
+  }
   return data;
 };
 
