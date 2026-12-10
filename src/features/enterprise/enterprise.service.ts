@@ -1,5 +1,14 @@
 import { supabase } from '../../config/supabase';
+import { supabaseAdmin } from '../../config/supabaseAdmin';
 import { createUserSupabaseClient } from '../../config/userSupabase';
+import {
+  buildFinancialCsv,
+  buildUserActivityCsv,
+  normalizeReportType,
+  parseReportRange,
+  reportObjectPath,
+  type ReportType,
+} from './enterprise.reports.core';
 
 // ==========================================
 // 1. Staff & RBAC Management
@@ -142,16 +151,180 @@ export const updateFeatureFlag = async (key: string, is_enabled: boolean) => {
 // ==========================================
 // 4. Async Reports
 // ==========================================
+// Lifecycle: pending -> processing -> completed | failed. The export file is
+// a CSV uploaded to the private `report-exports` Storage bucket (see the
+// 20261210120000 migration); `file_url` stores the object path and reads swap
+// it for a short-lived signed URL, since the bucket is not public.
+const REPORT_BUCKET = 'report-exports';
+const REPORT_SIGNED_URL_TTL_SECONDS = 3600;
+const REPORT_MAX_ROWS = 10000;
+// Rows currently being generated in this process, so a list poll cannot
+// queue the same export twice.
+const reportsInFlight = new Set<number>();
+
+type ReportExportRow = {
+  id: number;
+  report_type: string;
+  filters: unknown;
+  status: string | null;
+  file_url: string | null;
+  generated_at: string | null;
+};
+
+const fetchFinancialRows = async (filters: unknown) => {
+  let query = supabase
+    .from('payment_requests')
+    .select('id,user_id,plan_id,amount,currency,method,status,trx_id,sender_number,coupon_code,created_at,updated_at')
+    .order('created_at', { ascending: false })
+    .limit(REPORT_MAX_ROWS);
+  const range = parseReportRange(filters);
+  if (range) query = query.gte('created_at', range.fromIso).lt('created_at', range.toIso);
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return data ?? [];
+};
+
+const fetchUserActivityRows = async (filters: unknown) => {
+  let profileQuery = supabase
+    .from('profiles')
+    .select('id,full_name,email,account_status,subscription_status,total_xp,current_streak,created_at,last_active_at')
+    .order('created_at', { ascending: false })
+    .limit(REPORT_MAX_ROWS);
+  const range = parseReportRange(filters);
+  if (range) profileQuery = profileQuery.gte('created_at', range.fromIso).lt('created_at', range.toIso);
+  const { data: profiles, error } = await profileQuery;
+  if (error) throw new Error(error.message);
+  if (!profiles?.length) return [];
+
+  // Aggregate daily activity per user. Chunked `.in()` lookups keep the
+  // request URL bounded, and a failed chunk degrades to zero-filled totals
+  // rather than failing the whole export.
+  const totals = new Map<string, { active_days: number; exams_taken: number; study_time_minutes: number; xp_earned: number }>();
+  const userIds = profiles.map((profile) => profile.id).filter(Boolean) as string[];
+  for (let i = 0; i < userIds.length; i += 500) {
+    const chunk = userIds.slice(i, i + 500);
+    const { data: activity } = await supabase
+      .from('user_daily_activities')
+      .select('user_id,exams_taken,study_time_minutes,xp_earned')
+      .in('user_id', chunk);
+    for (const row of activity ?? []) {
+      const agg = totals.get(row.user_id) ?? { active_days: 0, exams_taken: 0, study_time_minutes: 0, xp_earned: 0 };
+      agg.active_days += 1;
+      agg.exams_taken += row.exams_taken ?? 0;
+      agg.study_time_minutes += row.study_time_minutes ?? 0;
+      agg.xp_earned += row.xp_earned ?? 0;
+      totals.set(row.user_id, agg);
+    }
+  }
+
+  return profiles.map((profile) => ({
+    user_id: profile.id,
+    full_name: profile.full_name,
+    email: profile.email,
+    account_status: profile.account_status,
+    subscription_status: profile.subscription_status,
+    total_xp: profile.total_xp,
+    current_streak: profile.current_streak,
+    created_at: profile.created_at,
+    last_active_at: profile.last_active_at,
+    ...(totals.get(profile.id) ?? { active_days: 0, exams_taken: 0, study_time_minutes: 0, xp_earned: 0 }),
+  }));
+};
+
+/**
+ * Generates the CSV for one export row and moves it to a terminal status.
+ * Failures are recorded on the row (`failed`) and rethrown so the caller can
+ * log; fire-and-forget callers attach their own catch.
+ */
+export const processReportExport = async (
+  reportId: number,
+  reportType: ReportType,
+  filters: unknown
+): Promise<void> => {
+  if (reportsInFlight.has(reportId)) return;
+  reportsInFlight.add(reportId);
+  try {
+    await supabaseAdmin
+      .from('report_exports')
+      .update({ status: 'processing' })
+      .eq('id', reportId);
+
+    const csv =
+      reportType === 'financial'
+        ? buildFinancialCsv(await fetchFinancialRows(filters))
+        : buildUserActivityCsv(await fetchUserActivityRows(filters));
+
+    const objectPath = reportObjectPath(reportType, reportId);
+    const { error: uploadError } = await supabaseAdmin.storage
+      .from(REPORT_BUCKET)
+      .upload(objectPath, Buffer.from(csv, 'utf8'), {
+        contentType: 'text/csv',
+        upsert: true,
+        cacheControl: '0',
+      });
+    if (uploadError) throw new Error(uploadError.message);
+
+    const { error: updateError } = await supabaseAdmin
+      .from('report_exports')
+      .update({ status: 'completed', file_url: objectPath, generated_at: new Date().toISOString() })
+      .eq('id', reportId);
+    if (updateError) throw new Error(updateError.message);
+  } catch (err) {
+    console.error(`[enterprise] report export ${reportId} failed:`, err);
+    try {
+      await supabaseAdmin
+        .from('report_exports')
+        .update({ status: 'failed' })
+        .eq('id', reportId);
+    } catch {
+      // Best effort: recording the failure must not mask the original error.
+    }
+    throw err;
+  } finally {
+    reportsInFlight.delete(reportId);
+  }
+};
+
+const queueReportGeneration = (row: ReportExportRow): void => {
+  const reportType = normalizeReportType(row.report_type);
+  if (!reportType) return;
+  void processReportExport(row.id, reportType, row.filters).catch(() => undefined);
+};
+
 export const fetchReports = async () => {
   const { data, error } = await supabase.from('report_exports').select('*').order('generated_at', { ascending: false });
   if (error) throw new Error(error.message);
-  return data;
+  const rows = (data ?? []) as ReportExportRow[];
+
+  // Self-heal rows left `pending`/`processing` before generation existed (or
+  // by a crashed run): listing the exports re-queues them instead of
+  // stranding them. The in-flight guard in processReportExport makes this
+  // safe to call on every poll.
+  for (const row of rows) {
+    if (row.status === 'pending' || row.status === 'processing') queueReportGeneration(row);
+  }
+
+  // `file_url` holds a Storage path; hand the client a signed URL per row.
+  return Promise.all(
+    rows.map(async (row) => {
+      if (!row.file_url || row.file_url.startsWith('http')) return row;
+      const { data: signed } = await supabaseAdmin.storage
+        .from(REPORT_BUCKET)
+        .createSignedUrl(row.file_url, REPORT_SIGNED_URL_TTL_SECONDS);
+      return { ...row, file_url: signed?.signedUrl ?? null };
+    })
+  );
 };
 
 export const createNewReportRequest = async (report_type: string, filters: any, requestedBy: string) => {
+  const reportType = normalizeReportType(report_type);
+  if (!reportType) throw new Error(`Unsupported report type: ${String(report_type)}`);
+
   const { data, error } = await supabase.from('report_exports').insert([{
-    report_type, filters, requested_by: requestedBy, status: 'pending',
+    report_type: reportType, filters: filters ?? {}, requested_by: requestedBy, status: 'pending',
   }]).select().single();
   if (error) throw new Error(error.message);
+
+  queueReportGeneration(data as ReportExportRow);
   return data;
 };
