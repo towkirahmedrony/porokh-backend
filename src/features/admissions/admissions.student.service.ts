@@ -1,4 +1,5 @@
 import { supabase } from '../../config/supabase';
+import { cache } from '../../lib/cache/cache';
 import { ExamAttemptService } from '../exams/exam.attempt.service';
 import { ADMISSION_ERROR_CODES, AdmissionError } from './admissions.errors';
 import {
@@ -221,84 +222,86 @@ const chapterSequence = (chapters: Map<string, AnyObject>, chapterId: string): n
 export const AdmissionStudentService = {
   /** Unit screen: breadcrumb, historical papers by session, model tests, subjects. */
   async getUnitContent(unitId: string) {
-    const { unit, university, papers, questionCounts, questions, pool, subjects, chapters } =
-      await loadUnitPool(unitId);
+    return cache.readThrough('admission-unit', unitId, 120, async () => {
+      const { unit, university, papers, questionCounts, questions, pool, subjects, chapters } =
+        await loadUnitPool(unitId);
 
-    const pastExams = groupPastExams(papers).map((group) => ({
-      session: group.session,
-      papers: group.papers.map((paper) => paperSummary(paper, questionCounts)),
-    }));
+      const pastExams = groupPastExams(papers).map((group) => ({
+        session: group.session,
+        papers: group.papers.map((paper) => paperSummary(paper, questionCounts)),
+      }));
 
-    const modelTests = selectModelTests(papers).map((paper) =>
-      paperSummary(paper, questionCounts)
-    );
-
-    const subjectOptions = [...pool.values()]
-      .map((entry) => {
-        const subject = subjects.get(entry.subjectId);
-
-        const chapterOptions = [...entry.byChapter.entries()]
-          .map(([chapterId, ids]) => {
-            const chapter = chapters.get(chapterId);
-
-            return {
-              id: chapterId,
-              name_bn: chapter?.name_bn ?? '',
-              name_en: chapter?.name_en ?? null,
-              question_count: ids.length,
-            };
-          })
-          .sort(
-            (a, b) =>
-              chapterSequence(chapters, a.id) - chapterSequence(chapters, b.id) ||
-              a.name_bn.localeCompare(b.name_bn)
-          );
-
-        return {
-          id: entry.subjectId,
-          name_bn: subject?.name_bn ?? '',
-          name_en: subject?.name_en ?? null,
-          slug: subject?.slug ?? null,
-          is_premium: subject?.is_premium === true,
-          question_count: entry.questionIds.length,
-          chapters: chapterOptions,
-        };
-      })
-      .sort(
-        (a, b) =>
-          subjectSequence(subjects, a.id) - subjectSequence(subjects, b.id) ||
-          a.name_bn.localeCompare(b.name_bn)
+      const modelTests = selectModelTests(papers).map((paper) =>
+        paperSummary(paper, questionCounts)
       );
 
-    return {
-      unit: {
-        id: unit.id,
-        institution_id: unit.institution_id,
-        name_bn: unit.name_bn,
-        name_en: unit.name_en ?? null,
-        code: unit.code,
-        description: unit.description ?? null,
-        display_order: Number(unit.display_order ?? 0),
-      },
-      university: university
-        ? {
-            id: university.id,
-            name_bn: university.name_bn,
-            name_en: university.name_en ?? null,
-            short_name: university.short_name ?? null,
-            slug: university.slug ?? null,
-            location: university.location ?? university.district ?? null,
-          }
-        : null,
-      past_exams: pastExams,
-      model_tests: modelTests,
-      subjects: subjectOptions,
-      diagnostics: {
-        papers: papers.length,
-        questions: questions.length,
-        subjects: subjectOptions.length,
-      },
-    };
+      const subjectOptions = [...pool.values()]
+        .map((entry) => {
+          const subject = subjects.get(entry.subjectId);
+
+          const chapterOptions = [...entry.byChapter.entries()]
+            .map(([chapterId, ids]) => {
+              const chapter = chapters.get(chapterId);
+
+              return {
+                id: chapterId,
+                name_bn: chapter?.name_bn ?? '',
+                name_en: chapter?.name_en ?? null,
+                question_count: ids.length,
+              };
+            })
+            .sort(
+              (a, b) =>
+                chapterSequence(chapters, a.id) - chapterSequence(chapters, b.id) ||
+                a.name_bn.localeCompare(b.name_bn)
+            );
+
+          return {
+            id: entry.subjectId,
+            name_bn: subject?.name_bn ?? '',
+            name_en: subject?.name_en ?? null,
+            slug: subject?.slug ?? null,
+            is_premium: subject?.is_premium === true,
+            question_count: entry.questionIds.length,
+            chapters: chapterOptions,
+          };
+        })
+        .sort(
+          (a, b) =>
+            subjectSequence(subjects, a.id) - subjectSequence(subjects, b.id) ||
+            a.name_bn.localeCompare(b.name_bn)
+        );
+
+      return {
+        unit: {
+          id: unit.id,
+          institution_id: unit.institution_id,
+          name_bn: unit.name_bn,
+          name_en: unit.name_en ?? null,
+          code: unit.code,
+          description: unit.description ?? null,
+          display_order: Number(unit.display_order ?? 0),
+        },
+        university: university
+          ? {
+              id: university.id,
+              name_bn: university.name_bn,
+              name_en: university.name_en ?? null,
+              short_name: university.short_name ?? null,
+              slug: university.slug ?? null,
+              location: university.location ?? university.district ?? null,
+            }
+          : null,
+        past_exams: pastExams,
+        model_tests: modelTests,
+        subjects: subjectOptions,
+        diagnostics: {
+          papers: papers.length,
+          questions: questions.length,
+          subjects: subjectOptions.length,
+        },
+      };
+    });
   },
 
   /**

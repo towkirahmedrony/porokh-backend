@@ -29,7 +29,12 @@ const router = Router();
 // Question retrieval is limited per authenticated user to make bulk harvesting
 // of the published question bank expensive even for a valid account.
 const questionReadLimit = rateLimit({ windowMs: 60_000, max: 60, keyPrefix: 'exam-questions' });
-const submissionLimit = rateLimit({ windowMs: 60_000, max: 20, keyPrefix: 'exam-submit' });
+const submissionLimit = rateLimit({
+  windowMs: 60_000,
+  max: 20,
+  keyPrefix: 'exam-submit',
+  distributed: true,
+});
 // Autosave must stay permissive enough for legitimate retries after a network
 // drop, but it still cannot extend a deadline (see ExamAttemptService).
 const answerSaveLimit = rateLimit({ windowMs: 60_000, max: 180, keyPrefix: 'exam-answers' });

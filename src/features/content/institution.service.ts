@@ -1,4 +1,5 @@
 import { supabase } from '../../config/supabase';
+import { cache } from '../../lib/cache/cache';
 import { COMMON_BOARD_NAMES, COMMON_COLLEGE_NAMES, COMMON_COLLEGE_CODES } from './institution.constants';
 
 // Added local type definition
@@ -42,6 +43,7 @@ export const updateInstitution = async (id: string, payload: Partial<Institution
     .single();
 
   if (error) throw new Error(error.message);
+  await cache.deleteEntry('admission-units', id);
   return data;
 };
 
@@ -52,6 +54,7 @@ export const deleteInstitution = async (id: string) => {
     .eq('id', id);
 
   if (error) throw new Error(error.message);
+  await cache.deleteEntry('admission-units', id);
   return true;
 };
 
@@ -136,14 +139,15 @@ export const autoCreateMissingInstitutions = async (questionsData: Record<string
  * on the admissions admin routes; content authors only need the labels to
  * attach an optional unit to an exam reference.
  */
-export const getInstitutionAdmissionUnits = async (institutionId: string) => {
-  const { data, error } = await supabase
-    .from('admission_units')
-    .select('id, institution_id, name_bn, name_en, code, is_active, display_order')
-    .eq('institution_id', institutionId)
-    .order('display_order', { ascending: true })
-    .order('name_bn', { ascending: true });
+export const getInstitutionAdmissionUnits = async (institutionId: string) =>
+  cache.readThrough('admission-units', institutionId, 600, async () => {
+    const { data, error } = await supabase
+      .from('admission_units')
+      .select('id, institution_id, name_bn, name_en, code, is_active, display_order')
+      .eq('institution_id', institutionId)
+      .order('display_order', { ascending: true })
+      .order('name_bn', { ascending: true });
 
-  if (error) throw new Error(error.message);
-  return data ?? [];
-};
+    if (error) throw new Error(error.message);
+    return data ?? [];
+  });

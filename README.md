@@ -30,6 +30,7 @@ development and never commit the result.
 | `GEMINI_EMBEDDING_API_KEY` | Question embeddings. |
 | `EXTRACTION_GEMINI_API_KEY` | AI Question Importer extraction, from its own Google Cloud project. |
 | `EXTRACTION_GEMINI_MODEL` | Optional extraction model override (default `gemini-3.8-flash`). |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Optional Upstash cache and shared rate-limit counters. Empty = Supabase-only. |
 
 ### AI provider isolation
 
@@ -141,6 +142,20 @@ workers cannot send the same row twice.
 
 Admin routes require `admin` plus `USER_MANAGE`; audience resolution and token
 lookup happen server-side, so a request cannot address arbitrary users.
+
+## Optional Redis acceleration
+
+Upstash Redis is a disposable cache and a best-effort distributed rate-limit
+counter. Supabase stays the source of truth and no request depends on Redis.
+Leave `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` empty and the app
+runs exactly as before; removing them later disables the layer with no code
+change. Design and failure behaviour: [`docs/UPSTASH_CACHE.md`](docs/UPSTASH_CACHE.md).
+
+Admin-only telemetry (never on `/health`):
+
+```
+GET /api/v1/system/cache-stats
+```
 
 ## Migrations
 

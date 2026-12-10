@@ -15,9 +15,18 @@ router.post('/config', requireAuth, rbacGuard(['admin']), updateAiConfig);
 // Vector Sync (Admin only)
 router.post('/sync-embeddings', requireAuth, rbacGuard(['admin']), syncVectorIndex);
 
-// Chat (Any logged in user)
-router.post('/chat', requireAuth, chatWithAI);
-router.post('/explanation', requireAuth, explainQuestion);
+// Chat (Any logged in user). Both routes call a paid Gemini API, so they are
+// capped per user and counted in Redis when it is available.
+const chatLimit = rateLimit({ windowMs: 60_000, max: 15, keyPrefix: 'ai:chat', distributed: true });
+const explanationLimit = rateLimit({
+  windowMs: 60_000,
+  max: 20,
+  keyPrefix: 'ai:explanation',
+  distributed: true,
+});
+
+router.post('/chat', requireAuth, chatLimit, chatWithAI);
+router.post('/explanation', requireAuth, explanationLimit, explainQuestion);
 
 // AI Question Importer: the same author roles and permission as the import
 // endpoint, plus a per-user cap so one account cannot drain the free extraction
@@ -29,7 +38,7 @@ router.post(
   requireAuth,
   rbacGuard(['admin', 'editor', 'teacher']),
   requirePermission(PERMISSIONS.QUESTIONS_MANAGE),
-  rateLimit({ windowMs: 10 * 60 * 1000, max: 20, keyPrefix: 'ai:extract' }),
+  rateLimit({ windowMs: 10 * 60 * 1000, max: 20, keyPrefix: 'ai:extract', distributed: true }),
   extractQuestions
 );
 

@@ -1,34 +1,43 @@
 import { supabase } from '../../config/supabase';
 import { supabaseAdmin } from '../../config/supabaseAdmin';
+import { cache } from '../../lib/cache/cache';
 import {
   UPDATE_POLICY_KEY,
   parseUpdatePolicy,
   type UpdatePolicy,
 } from './update-policy';
 
+/** Public configuration changes only through the admin panel. */
+const PUBLIC_CONTENT_TTL_SECONDS = 600;
+
+const invalidatePublicContent = (): Promise<void> => cache.invalidateDomain('public-content');
+
 // ==========================================
 // Home Grids (Dynamic Homepage Builder)
 // ==========================================
-export const getActiveHomeGrids = async () => {
-  const { data, error } = await supabase
-    .from('home_grids')
-    .select('*')
-    .eq('is_active', true)
-    .order('serial_order', { ascending: true });
-    
-  if (error) throw error;
-  return data;
-};
+export const getActiveHomeGrids = async () =>
+  cache.readThrough('public-content', 'home-grids', PUBLIC_CONTENT_TTL_SECONDS, async () => {
+    const { data, error } = await supabase
+      .from('home_grids')
+      .select('*')
+      .eq('is_active', true)
+      .order('serial_order', { ascending: true });
+
+    if (error) throw error;
+    return data ?? [];
+  });
 
 export const upsertHomeGrid = async (gridPayload: any) => {
   const { data, error } = await supabaseAdmin.from('home_grids').upsert(gridPayload).select().single();
   if (error) throw error;
+  await invalidatePublicContent();
   return data;
 };
 
 export const deleteHomeGrid = async (id: string) => {
   const { error } = await supabaseAdmin.from('home_grids').delete().eq('id', id);
   if (error) throw error;
+  await invalidatePublicContent();
   return true;
 };
 
@@ -37,6 +46,7 @@ export const reorderHomeGrids = async (reorderPayload: { id: string, serial_orde
     const { error } = await supabaseAdmin.from('home_grids').update({ serial_order: item.serial_order }).eq('id', item.id);
     if(error) throw error;
   }
+  await invalidatePublicContent();
   return true;
 };
 
@@ -56,14 +66,15 @@ const PUBLIC_SYSTEM_CONFIG_KEYS = [
 const PUBLIC_SYSTEM_CONFIG_COLUMNS =
   'key, value, maintenance_mode, maintenance_message, maintenance_message_en, is_force_update_required, min_app_version, update_redirect_url';
 
-export const getGlobalConfigs = async () => {
-  const { data, error } = await supabase
-    .from('app_configs')
-    .select(PUBLIC_SYSTEM_CONFIG_COLUMNS)
-    .in('key', [...PUBLIC_SYSTEM_CONFIG_KEYS]);
-  if (error) throw error;
-  return data;
-};
+export const getGlobalConfigs = async () =>
+  cache.readThrough('public-content', 'configs', PUBLIC_CONTENT_TTL_SECONDS, async () => {
+    const { data, error } = await supabase
+      .from('app_configs')
+      .select(PUBLIC_SYSTEM_CONFIG_COLUMNS)
+      .in('key', [...PUBLIC_SYSTEM_CONFIG_KEYS]);
+    if (error) throw error;
+    return data ?? [];
+  });
 
 export const getAppConfigByKey = async (key: string) => {
   if (!(PUBLIC_SYSTEM_CONFIG_KEYS as readonly string[]).includes(key)) {
@@ -71,18 +82,21 @@ export const getAppConfigByKey = async (key: string) => {
     return null;
   }
 
-  const { data, error } = await supabase
-    .from('app_configs')
-    .select(PUBLIC_SYSTEM_CONFIG_COLUMNS)
-    .eq('key', key)
-    .maybeSingle();
-  if (error) throw error;
-  return data;
+  return cache.readThrough('public-content', `config:${key}`, PUBLIC_CONTENT_TTL_SECONDS, async () => {
+    const { data, error } = await supabase
+      .from('app_configs')
+      .select(PUBLIC_SYSTEM_CONFIG_COLUMNS)
+      .eq('key', key)
+      .maybeSingle();
+    if (error) throw error;
+    return data ?? null;
+  });
 };
 
 export const upsertAppConfig = async (key: string, valuePayload: any) => {
   const { data, error } = await supabaseAdmin.from('app_configs').upsert({ key, ...valuePayload }, { onConflict: 'key' }).select().single();
   if (error) throw error;
+  await invalidatePublicContent();
   return data;
 };
 
@@ -224,16 +238,17 @@ export const getVersionStatus = async (): Promise<VersionStatus> => {
   return value;
 };
 
-export const getGlobalThemeConfig = async () => {
-  const { data, error } = await supabase
-    .from('app_configs')
-    .select('value')
-    .eq('key', 'theme_config') // 🟢 FIXED KEY
-    .single();
+export const getGlobalThemeConfig = async () =>
+  cache.readThrough('public-content', 'theme', PUBLIC_CONTENT_TTL_SECONDS, async () => {
+    const { data, error } = await supabase
+      .from('app_configs')
+      .select('value')
+      .eq('key', 'theme_config') // 🟢 FIXED KEY
+      .single();
 
-  if (error && error.code !== 'PGRST116') throw error;
-  return data?.value || null;
-};
+    if (error && error.code !== 'PGRST116') throw error;
+    return data?.value || null;
+  });
 
 // ==========================================
 // XP Rules (New specific service)
@@ -246,6 +261,7 @@ export const updateXPRules = async (rules: any) => {
     .single();
 
   if (error) throw error;
+  await invalidatePublicContent();
   return data;
 };
 
@@ -330,5 +346,6 @@ export const updateGlobalNotice = async (noticeData: any) => {
     .single();
 
   if (error) throw error;
+  await invalidatePublicContent();
   return data;
 };

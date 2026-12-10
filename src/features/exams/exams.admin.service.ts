@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { supabase } from '../../config/supabase';
 import { createUserSupabaseClient } from '../../config/userSupabase';
+import { cache } from '../../lib/cache/cache';
 import logger from '../../lib/utils/logger';
 import { AutoFetchDTO, PunishUserDTO } from './exams.types';
 import { ATTEMPT_STATUS, MINUTE_MS } from './exam.timing';
@@ -28,6 +29,13 @@ import {
 } from './exam.authoring';
 
 type AnyObject = Record<string, any>;
+
+/** A published/edited/deleted paper changes the unit's student screen. */
+const invalidateAdmissionUnitCache = async (unitId: unknown): Promise<void> => {
+  if (typeof unitId === 'string' && unitId) {
+    await cache.deleteEntry('admission-unit', unitId);
+  }
+};
 
 const RECOVER_MIN_MINUTES = 1;
 const RECOVER_MAX_MINUTES = 60;
@@ -956,6 +964,7 @@ export class ExamAdminService {
     const { data, error } = await supabase.from('exam_papers').delete().eq('id', id).select();
     if (error) throw new Error(error.message);
     if (data?.length) await auditExamAction(adminId, 'exam.deleted', id);
+    await invalidateAdmissionUnitCache(data?.[0]?.admission_unit_id);
     return data;
   }
 
@@ -1003,6 +1012,7 @@ export class ExamAdminService {
       .single();
     if (error) throw new Error(error.message);
     await auditExamAction(adminId, nextPublished ? 'exam.published' : 'exam.unpublished', id);
+    await invalidateAdmissionUnitCache(data.admission_unit_id);
     return data;
   }
 
@@ -1225,6 +1235,8 @@ export class ExamAdminService {
       questionCount: questionIds.length,
       published: parsed.is_published,
     });
+
+    await invalidateAdmissionUnitCache(admission?.unitId);
 
     return {
       ...(created ?? paperRow),
@@ -1492,6 +1504,11 @@ export class ExamAdminService {
       replacedQuestions: Boolean(nextQuestionIds),
       published: nextPublished,
     });
+
+    await Promise.all([
+      invalidateAdmissionUnitCache(existing.admission_unit_id),
+      invalidateAdmissionUnitCache(nextAdmissionUnitId),
+    ]);
 
     return {
       ...updated,

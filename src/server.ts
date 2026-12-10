@@ -5,7 +5,6 @@ import { startEmbeddingWorker } from './jobs/embedding.worker';
 import { startExamAttemptSweeper } from './jobs/exam.sweeper.job';
 import { initGroupCron } from './jobs/group.job';
 import logger from './lib/utils/logger';
-// import { connectRedis } from './config/redis';
 
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 5000;
 const HOST = '0.0.0.0'; // হোস্ট যুক্ত করা হয়েছে
@@ -52,9 +51,6 @@ const shutdown = (server: import('http').Server, reason: string, exitCode: numbe
 
 async function bootstrap() {
   try {
-    // ডাটাবেস বা রেডিয়স কানেকশন এখানে ইনিশিয়ালাইজ করবেন
-    // await connectRedis();
-
     // listen-এর মধ্যে HOST প্যারামিটার দেওয়া হয়েছে
     const server = app.listen(PORT, HOST, () => {
       console.log(`🚀 Server is running on http://${HOST}:${PORT} in ${process.env.NODE_ENV || 'development'} mode`);

@@ -9,6 +9,10 @@ import {
   setPreparationCategories,
 } from './question.preparation.service';
 import { buildIdMatchClause, joinOrClauses, normalizeSearchTerm } from '../../lib/utils/search';
+import { cache } from '../../lib/cache/cache';
+
+/** Shared curriculum reference data; changes only through the admin panel. */
+const CURRICULUM_TTL_SECONDS = 300;
 
 const writeContentAudit = async (actorId: string, action: string, targetId: string) => {
   const { error } = await supabase.from('audit_logs').insert({
@@ -48,45 +52,71 @@ export const getStudyMaterials = async (userId?: string) => {
 };
 
 export const getSubjects = async (userId?: string) => {
-  const { data, error } = await supabase
-    .from('subjects')
-    .select('id, name_en, name_bn, is_premium, slug, description, sequence, is_active, icon_url, curriculum_version, language')
-    .order('sequence');
+  // Cache the shared rows, never the per-user lock state: `get_user_access` is
+  // still evaluated for every request below.
+  const data = await cache.readThrough<any[]>(
+    'curriculum',
+    'subjects',
+    CURRICULUM_TTL_SECONDS,
+    async () => {
+      const { data: rows, error } = await supabase
+        .from('subjects')
+        .select('id, name_en, name_bn, is_premium, slug, description, sequence, is_active, icon_url, curriculum_version, language')
+        .order('sequence');
 
-  if (error) throw new Error(error.message);
-  
+      if (error) throw new Error(error.message);
+      return rows ?? [];
+    }
+  );
+
   if (!userId) return applyLocking(data, false);
   const access = await getUserAccess(userId);
   return applyLocking(data, !!access.premium);
 };
 
 export const getChapters = async (subjectId?: string, userId?: string) => {
-  let query = supabase
-    .from('chapters')
-    .select('id, name_en, name_bn, subject_id, is_premium, slug, description, sequence, is_active, curriculum_version, language')
-    .order('sequence');
+  const data = await cache.readThrough<any[]>(
+    'curriculum',
+    `chapters:${subjectId ?? 'all'}`,
+    CURRICULUM_TTL_SECONDS,
+    async () => {
+      let query = supabase
+        .from('chapters')
+        .select('id, name_en, name_bn, subject_id, is_premium, slug, description, sequence, is_active, curriculum_version, language')
+        .order('sequence');
 
-  if (subjectId) query = query.eq('subject_id', subjectId);
+      if (subjectId) query = query.eq('subject_id', subjectId);
 
-  const { data, error } = await query;
-  if (error) throw new Error(error.message);
-  
+      const { data: rows, error } = await query;
+      if (error) throw new Error(error.message);
+      return rows ?? [];
+    }
+  );
+
   if (!userId) return applyLocking(data, false);
   const access = await getUserAccess(userId);
   return applyLocking(data, !!access.premium);
 };
 
 export const getTopics = async (chapterId?: string, userId?: string) => {
-  let query = supabase
-    .from('topics')
-    .select('id, name_en, name_bn, chapter_id, is_premium, slug, sequence, is_active, curriculum_version, language')
-    .order('sequence');
+  const data = await cache.readThrough<any[]>(
+    'curriculum',
+    `topics:${chapterId ?? 'all'}`,
+    CURRICULUM_TTL_SECONDS,
+    async () => {
+      let query = supabase
+        .from('topics')
+        .select('id, name_en, name_bn, chapter_id, is_premium, slug, sequence, is_active, curriculum_version, language')
+        .order('sequence');
 
-  if (chapterId) query = query.eq('chapter_id', chapterId);
+      if (chapterId) query = query.eq('chapter_id', chapterId);
 
-  const { data, error } = await query;
-  if (error) throw new Error(error.message);
-  
+      const { data: rows, error } = await query;
+      if (error) throw new Error(error.message);
+      return rows ?? [];
+    }
+  );
+
   if (!userId) return applyLocking(data, false);
   const access = await getUserAccess(userId);
   return applyLocking(data, !!access.premium);
@@ -100,19 +130,32 @@ export const getTopics = async (chapterId?: string, userId?: string) => {
  * (locked), never open.
  */
 export const buildCurriculumTree = async (userId?: string): Promise<CurriculumNode[]> => {
-  const [subjectsRes, chaptersRes, topicsRes] = await Promise.all([
-    supabase.from('subjects').select('*').order('sequence'),
-    supabase.from('chapters').select('*').order('sequence'),
-    supabase.from('topics').select('*').order('sequence'),
-  ]);
+  const tree = await cache.readThrough(
+    'curriculum',
+    'tree',
+    CURRICULUM_TTL_SECONDS,
+    async () => {
+      const [subjectsRes, chaptersRes, topicsRes] = await Promise.all([
+        supabase.from('subjects').select('*').order('sequence'),
+        supabase.from('chapters').select('*').order('sequence'),
+        supabase.from('topics').select('*').order('sequence'),
+      ]);
 
-  if (subjectsRes.error) throw new Error(subjectsRes.error.message);
-  if (chaptersRes.error) throw new Error(chaptersRes.error.message);
-  if (topicsRes.error) throw new Error(topicsRes.error.message);
+      if (subjectsRes.error) throw new Error(subjectsRes.error.message);
+      if (chaptersRes.error) throw new Error(chaptersRes.error.message);
+      if (topicsRes.error) throw new Error(topicsRes.error.message);
 
-  const subjects = subjectsRes.data ?? [];
-  const chapters = chaptersRes.data ?? [];
-  const topics = topicsRes.data ?? [];
+      return {
+        subjects: subjectsRes.data ?? [],
+        chapters: chaptersRes.data ?? [],
+        topics: topicsRes.data ?? [],
+      };
+    }
+  );
+
+  const subjects = tree.subjects;
+  const chapters = tree.chapters;
+  const topics = tree.topics;
 
   let hasPremium = false;
   if (userId) {
@@ -200,6 +243,7 @@ export const manageCurriculumNode = async (
     if (!id) throw new Error('ID is required for delete action');
     const { error } = await supabase.from(table).delete().eq('id', id);
     if (error) throw new Error(error.message);
+    await cache.invalidateDomain('curriculum');
     return true;
   }
 
@@ -210,6 +254,7 @@ export const manageCurriculumNode = async (
     payload.id = payload.id || generateNodeId(nodeType);
     const { data: result, error } = await supabase.from(table).insert([payload]).select().single();
     if (error) throw new Error(error.message);
+    await cache.invalidateDomain('curriculum');
     return result;
   }
 
@@ -222,6 +267,7 @@ export const manageCurriculumNode = async (
     
     const { data: result, error } = await supabase.from(table).update(payload).eq('id', id).select().single();
     if (error) throw new Error(error.message);
+    await cache.invalidateDomain('curriculum');
     return result;
   }
 

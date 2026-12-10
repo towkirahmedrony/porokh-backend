@@ -5,6 +5,7 @@ import * as SystemService from './system.service';
 import speakeasy from 'speakeasy';
 import nodemailer from 'nodemailer';
 import { supabase } from '../../config/supabase';
+import { cache } from '../../lib/cache/cache';
 import {
   UPDATE_POLICY_KEY,
   UpdatePolicyValidationError,
@@ -149,13 +150,26 @@ export const updateXPRules = catchAsync(async (req: Request, res: Response) => {
  * documents, and the clients need the policy. Nothing administrative (secrets,
  * tokens, signing keys) is part of this payload.
  */
+/** Admin-only snapshot; deliberately never calls Redis. */
+export const getCacheStats = catchAsync(async (_req: Request, res: Response) => {
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: 'Cache stats',
+    data: cache.stats(),
+  });
+});
+
 export const getVersionStatus = catchAsync(async (_req: Request, res: Response) => {
   const status = await SystemService.getVersionStatus();
   sendResponse(res, { statusCode: 200, success: true, message: 'Version status', data: status });
 });
 
 export const getThemeConfig = catchAsync(async (req: Request, res: Response) => {
-  let theme = await SystemService.getGlobalThemeConfig();
+  const stored = await SystemService.getGlobalThemeConfig();
+  // The cached value is shared; clone before applying a scheduled override so
+  // one request cannot mutate the base theme for every later request.
+  let theme = stored ? JSON.parse(JSON.stringify(stored)) : stored;
   if (theme && theme.schedules && Array.isArray(theme.schedules)) {
     const now = new Date();
     const activeSchedules = theme.schedules.filter((s: any) => {
