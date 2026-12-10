@@ -2,6 +2,8 @@ import { Request, Response } from 'express';
 import catchAsync from '../../lib/utils/catchAsync';
 import sendResponse from '../../lib/utils/response';
 import * as enterpriseService from './enterprise.service';
+import * as staffActivityService from './staffActivity.service';
+import { supabase } from '../../config/supabase';
 
 export const getStaffList = catchAsync(async (req: Request, res: Response) => {
   const staff = await enterpriseService.fetchStaffList();
@@ -125,4 +127,62 @@ export const requestReport = catchAsync(async (req: Request, res: Response) => {
   const requestedBy = (req as any).user?.id; 
   const report = await enterpriseService.createNewReportRequest(report_type, filters, requestedBy);
   sendResponse(res, { statusCode: 201, success: true, message: 'Report generation requested', data: report });
+});
+
+// Events a signed-in staff client may self-report. Identity, role, IP and
+// user agent are always derived server-side — never accepted from the body.
+const SELF_REPORTABLE_EVENTS = new Set([
+  'page_view',
+  'action',
+  'logout',
+  'login_success',
+  'permission_denied',
+]);
+
+export const recordMyStaffActivity = catchAsync(async (req: Request, res: Response) => {
+  const userId = (req as any).user.id as string;
+  const eventType = typeof req.body?.event_type === 'string' ? req.body.event_type : '';
+  if (!SELF_REPORTABLE_EVENTS.has(eventType)) {
+    return sendResponse(res, { statusCode: 400, success: false, message: 'Unsupported event_type' });
+  }
+  const pagePath = typeof req.body?.page_path === 'string' ? req.body.page_path.slice(0, 300) : null;
+  const action = typeof req.body?.action === 'string' ? req.body.action.slice(0, 300) : null;
+  const metadata =
+    req.body?.metadata && typeof req.body.metadata === 'object' && !Array.isArray(req.body.metadata)
+      ? req.body.metadata
+      : {};
+
+  const [{ data: profile }, { data: roleRow }] = await Promise.all([
+    supabase.from('profiles').select('email').eq('id', userId).maybeSingle(),
+    supabase
+      .from('user_roles')
+      .select('role')
+      .eq('user_id', userId)
+      .eq('is_active', true)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  ]);
+
+  await staffActivityService.recordStaffActivity({
+    userId,
+    staffEmail: (profile as { email?: string } | null)?.email ?? null,
+    staffRole: (req as any).userRole ?? (roleRow as { role?: string } | null)?.role ?? null,
+    eventType,
+    pagePath,
+    action,
+    outcome: eventType === 'permission_denied' ? 'denied' : 'success',
+    ipAddress: staffActivityService.clientIpFromRequest(req),
+    userAgent: staffActivityService.userAgentFromRequest(req),
+    metadata,
+  });
+
+  return sendResponse(res, { statusCode: 200, success: true, message: 'Activity recorded' });
+});
+
+export const getStaffActivitySummary = catchAsync(async (req: Request, res: Response) => {
+  const rawDays = Number.parseInt(String(req.query.days ?? '30'), 10);
+  const days = Number.isFinite(rawDays) ? Math.min(90, Math.max(1, rawDays)) : 30;
+  const data = await staffActivityService.fetchStaffActivitySummary(days);
+  sendResponse(res, { statusCode: 200, success: true, message: 'Staff activity summary retrieved', data });
 });

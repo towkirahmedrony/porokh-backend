@@ -23,6 +23,22 @@ router.post('/reports/request', ...reportAccess, enterpriseController.requestRep
 // the payload is already evaluated per student, so it leaks no rules.
 router.get('/feature-flags/me', requireAuth, enterpriseController.getMyFeatureFlags);
 
+// Staff activity monitoring: any staff client may record its own page views /
+// actions (identity is derived server-side). The summary is super-admin only
+// and registered before the enterprise chain like the routes above.
+router.post(
+  '/staff-activity',
+  requireAuth,
+  rbacGuard([...STAFF_ROLES]),
+  enterpriseController.recordMyStaffActivity,
+);
+router.get(
+  '/staff-activity/summary',
+  requireAuth,
+  rbacGuard(['super_admin']),
+  enterpriseController.getStaffActivitySummary,
+);
+
 router.use(
   requireAuth,
   rbacGuard([...STAFF_ROLES]),

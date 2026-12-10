@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { STAFF_ROLES, authService } from './auth.service';
+import { recordLoginActivity, clientIpFromRequest, userAgentFromRequest } from '../enterprise/staffActivity.service';
 import speakeasy from 'speakeasy';
 import QRCode from 'qrcode';
 import crypto from 'crypto';
@@ -13,6 +14,27 @@ const isStaffRole = (role: string): boolean =>
   (STAFF_ROLES as readonly string[]).includes(role);
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Best-effort staff login audit. Monitoring must never break authentication. */
+const logStaffLogin = async (
+  req: Request,
+  args: { userId?: string | null; email?: string | null; role?: string | null; success: boolean; reason: string },
+): Promise<void> => {
+  try {
+    await recordLoginActivity({
+      userId: args.userId ?? null,
+      email: args.email ?? null,
+      role: args.role ?? null,
+      success: args.success,
+      reason: args.reason,
+      ipAddress: clientIpFromRequest(req),
+      userAgent: userAgentFromRequest(req),
+    });
+  } catch {
+    // intentionally swallowed: audit failure never blocks sign-in
+  }
+};
+
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 72;
 
@@ -239,6 +261,7 @@ export const authController = {
       const auth = await authService.authenticateWithPassword(email, password);
 
       if (!auth) {
+        await logStaffLogin(req, { email, success: false, reason: 'invalid_credentials' });
         return res.status(401).json({ error: 'Invalid credentials' });
       }
 
@@ -246,6 +269,7 @@ export const authController = {
       const role = await authService.getUserRole(userId);
 
       if (!isStaffRole(role)) {
+        await logStaffLogin(req, { userId, email, role, success: false, reason: 'staff_required' });
         await authService.revokeSession(auth.session.access_token);
         return res.status(403).json({ error: 'Staff access required. Student accounts cannot use the staff panel.' });
       }
@@ -269,6 +293,8 @@ export const authController = {
           message: 'Please enter your 2FA code.',
         });
       }
+
+      await logStaffLogin(req, { userId, email, role, success: true, reason: 'success' });
 
       return res.status(200).json({
         token: auth.session.access_token,
@@ -314,7 +340,10 @@ export const authController = {
       if (!secret) return res.status(400).json({ error: '2FA not configured for this account.' });
 
       const isValid = speakeasy.totp.verify({ secret, encoding: 'base32', token: totp, window: 1 });
-      if (!isValid) return res.status(401).json({ error: 'Invalid 2FA code.' });
+      if (!isValid) {
+        await logStaffLogin(req, { userId, role, success: false, reason: '2fa_failed' });
+        return res.status(401).json({ error: 'Invalid 2FA code.' });
+      }
 
       const profile = await authService.getProfile(userId);
       const session = await authService.mintSessionForEmail(profile?.email ?? null);
@@ -329,6 +358,8 @@ export const authController = {
         res.cookie('trusted_admin_device', deviceToken, { maxAge: 30 * 24 * 60 * 60 * 1000, httpOnly: true, secure: true, sameSite: 'strict' });
       }
 
+      await logStaffLogin(req, { userId, email: profile?.email ?? null, role, success: true, reason: 'success' });
+
       return res.status(200).json({
         token: session.access_token,
         refresh_token: session.refresh_token,
@@ -339,6 +370,26 @@ export const authController = {
     } catch (error: any) {
       return res.status(500).json({ error: error.message });
     }
+  },
+
+  /**
+   * Public failed-login reporting for the staff panel login page, which
+   * signs in directly against Supabase Auth (so the backend never sees the
+   * failure). Rate limited at the route. The response is identical whether
+   * or not the email exists, so this cannot be used to probe accounts.
+   */
+  async recordFailedLoginAttempt(req: Request, res: Response) {
+    try {
+      const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const allowedReasons = new Set(['invalid_credentials', 'student_account', 'staff_required']);
+      const reason = allowedReasons.has(req.body?.reason) ? req.body.reason : 'invalid_credentials';
+      if (email && EMAIL_PATTERN.test(email) && email.length <= 254) {
+        await logStaffLogin(req, { email, success: false, reason });
+      }
+    } catch {
+      // intentionally swallowed: reporting failure never changes the response
+    }
+    return res.status(200).json({ success: true });
   },
 
   /**

@@ -14,6 +14,7 @@ const registerLimit = rateLimit({ windowMs: 60_000, max: 5, keyPrefix: 'register
 router.post('/register', registerLimit, authController.register);
 router.post('/username-login', usernameLoginLimit, authController.usernameLogin);
 router.post('/admin/login', loginLimit, authController.adminLoginInit);
+router.post('/login-failed-attempt', loginLimit, authController.recordFailedLoginAttempt);
 router.post('/admin/verify-2fa', loginLimit, authController.verify2FA);
 
 // Protected Routes
