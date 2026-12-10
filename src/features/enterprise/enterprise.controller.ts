@@ -64,6 +64,30 @@ export const getReports = catchAsync(async (req: Request, res: Response) => {
   sendResponse(res, { statusCode: 200, success: true, message: 'Reports retrieved successfully', data: reports });
 });
 
+export const getReportGrants = catchAsync(async (req: Request, res: Response) => {
+  const staff = await enterpriseService.fetchReportGrantStaff();
+  sendResponse(res, { statusCode: 200, success: true, message: 'Report export grants retrieved successfully', data: staff });
+});
+
+export const updateReportGrant = catchAsync(async (req: Request, res: Response) => {
+  const { user_id: userId, granted } = req.body ?? {};
+  if (typeof userId !== 'string' || !userId.trim() || typeof granted !== 'boolean') {
+    return sendResponse(res, { statusCode: 400, success: false, message: 'user_id (string) and granted (boolean) are required' });
+  }
+  const grantedBy = (req as any).user?.id;
+  try {
+    await enterpriseService.setReportGrant(userId.trim(), granted, grantedBy);
+  } catch (err) {
+    return sendResponse(res, {
+      statusCode: 400,
+      success: false,
+      message: err instanceof Error ? err.message : 'Failed to update report export grant',
+    });
+  }
+  const staff = await enterpriseService.fetchReportGrantStaff();
+  sendResponse(res, { statusCode: 200, success: true, message: 'Report export grant updated successfully', data: staff });
+});
+
 export const requestReport = catchAsync(async (req: Request, res: Response) => {
   const { report_type, filters } = req.body;
   // user object is expected to be attached by requireAuth middleware

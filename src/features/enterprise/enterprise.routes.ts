@@ -4,8 +4,20 @@ import { requireAuth } from '../../middlewares/requireAuth';
 import rbacGuard from '../../middlewares/rbacGuard';
 import { PERMISSIONS } from '../../middlewares/authorization';
 import { requirePermission } from '../../middlewares/requirePermission';
+import { requireReportExporter } from '../../middlewares/requireReportExporter';
 
 const router = Router();
+
+// Report exports deliberately live OUTSIDE the admin-only router guard
+// below: a moderator selected by a super admin must be able to use them,
+// while everyone else is stopped by requireReportExporter (super admins
+// always pass; selected admins/moderators pass; nobody else does). The
+// route is registered before the router.use() below so the admin-only
+// chain does not run for it.
+const reportAccess = [requireAuth, rbacGuard(['admin', 'moderator', 'super_admin']), requireReportExporter];
+router.get('/reports', ...reportAccess, enterpriseController.getReports);
+router.post('/reports/request', ...reportAccess, enterpriseController.requestReport);
+
 router.use(
   requireAuth,
   rbacGuard(['admin', 'super_admin']),
@@ -22,7 +34,8 @@ router.delete('/sessions/:id', rbacGuard(['super_admin']), enterpriseController.
 router.get('/audit-logs', rbacGuard(['super_admin']), enterpriseController.getSecurityAuditLogs);
 router.get('/feature-flags', requirePermission(PERMISSIONS.SETTINGS_MANAGE), enterpriseController.getFeatureFlags);
 router.put('/feature-flags/:key', requirePermission(PERMISSIONS.SETTINGS_MANAGE), enterpriseController.toggleFeatureFlag);
-router.get('/reports', requirePermission(PERMISSIONS.ANALYTICS_READ), enterpriseController.getReports);
-router.post('/reports/request', enterpriseController.requestReport);
+// Allowlist management: super admin only, on top of the chain above.
+router.get('/reports/grants', rbacGuard(['super_admin']), enterpriseController.getReportGrants);
+router.put('/reports/grants', rbacGuard(['super_admin']), enterpriseController.updateReportGrant);
 
 export default router;

@@ -4,9 +4,15 @@ import { createUserSupabaseClient } from '../../config/userSupabase';
 import {
   buildFinancialCsv,
   buildUserActivityCsv,
+  isReportExporter,
   normalizeReportType,
+  parseReportGrants,
   parseReportRange,
+  removeReportGrant,
+  REPORT_GRANTS_CONFIG_KEY,
   reportObjectPath,
+  upsertReportGrant,
+  type ReportGrant,
   type ReportType,
 } from './enterprise.reports.core';
 
@@ -370,4 +376,74 @@ export const createNewReportRequest = async (report_type: string, filters: any, 
 
   queueReportGeneration(data as ReportExportRow);
   return data;
+};
+
+// ==========================================
+// 5. Report-export allowlist (super-admin managed)
+// ==========================================
+// Financial/user-activity exports are sensitive, so besides the super admin
+// only individually selected admin/moderator accounts may generate or
+// download them. The grant list lives in app_configs and is re-read on every
+// check, so revoking a grant takes effect immediately.
+
+export const fetchReportGrants = async (): Promise<ReportGrant[]> => {
+  const { data, error } = await supabaseAdmin
+    .from('app_configs')
+    .select('value')
+    .eq('key', REPORT_GRANTS_CONFIG_KEY)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return parseReportGrants(data?.value);
+};
+
+export const hasReportGrant = async (userId: string): Promise<boolean> =>
+  isReportExporter(await fetchReportGrants(), userId);
+
+/** Staff rows eligible for a grant, annotated with their current grant state. */
+export const fetchReportGrantStaff = async () => {
+  const [staff, grants] = await Promise.all([fetchStaffList(), fetchReportGrants()]);
+  const grantedIds = new Set(grants.map((grant) => grant.user_id));
+  return staff
+    .filter((member: any) => member.role === 'admin' || member.role === 'moderator')
+    .map((member: any) => ({
+      ...member,
+      can_export_report: grantedIds.has(member.user_id),
+    }));
+};
+
+export const setReportGrant = async (
+  targetUserId: string,
+  granted: boolean,
+  grantedBy: string
+): Promise<ReportGrant[]> => {
+  // Only accounts that currently hold an active admin/moderator role can be
+  // selected; anything else (students, editors, unknown ids) is rejected so
+  // a stale or mistyped id can never silently widen access.
+  const { data: roleRow, error: roleError } = await supabase
+    .from('user_roles')
+    .select('role')
+    .eq('user_id', targetUserId)
+    .eq('is_active', true)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (roleError) throw new Error(roleError.message);
+  if (roleRow?.role !== 'admin' && roleRow?.role !== 'moderator') {
+    throw new Error('Only admin or moderator accounts can be granted report export rights');
+  }
+
+  const grants = await fetchReportGrants();
+  const next = granted
+    ? upsertReportGrant(grants, {
+        user_id: targetUserId,
+        granted_by: grantedBy,
+        granted_at: new Date().toISOString(),
+      })
+    : removeReportGrant(grants, targetUserId);
+
+  const { error } = await supabaseAdmin
+    .from('app_configs')
+    .upsert({ key: REPORT_GRANTS_CONFIG_KEY, value: next });
+  if (error) throw new Error(error.message);
+  return next;
 };

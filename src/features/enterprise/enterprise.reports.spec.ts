@@ -4,9 +4,13 @@ import {
   buildFinancialCsv,
   buildUserActivityCsv,
   escapeCsvValue,
+  isReportExporter,
   normalizeReportType,
+  parseReportGrants,
   parseReportRange,
+  removeReportGrant,
   reportObjectPath,
+  upsertReportGrant,
 } from './enterprise.reports.core';
 
 test('normalizeReportType only accepts the supported export types', () => {
@@ -99,6 +103,24 @@ test('buildUserActivityCsv renders activity aggregates', () => {
   const lines = csv.trim().split('\r\n');
   assert.equal(lines.length, 2);
   assert.match(lines[1], /^u1,Ana Rahman,ana@example\.com,active,free,1200,4,/);
+});
+
+test('parseReportGrants accepts string and object entries, defaults to empty', () => {
+  assert.deepEqual(parseReportGrants(null), []);
+  assert.deepEqual(parseReportGrants('u1'), []);
+  assert.deepEqual(parseReportGrants(['u1', { user_id: 'u2', granted_by: 'root', granted_at: '2026-01-01' }, { nope: 1 }, 42]), [
+    { user_id: 'u1', granted_by: null, granted_at: null },
+    { user_id: 'u2', granted_by: 'root', granted_at: '2026-01-01' },
+  ]);
+});
+
+test('report grants upsert replaces and remove deletes by user', () => {
+  const grants = parseReportGrants(['u1']);
+  const granted = upsertReportGrant(grants, { user_id: 'u1', granted_by: 'root', granted_at: '2026-01-01' });
+  assert.equal(granted.length, 1);
+  assert.equal(isReportExporter(granted, 'u1'), true);
+  assert.equal(isReportExporter(granted, 'u2'), false);
+  assert.deepEqual(removeReportGrant(granted, 'u1'), []);
 });
 
 test('reportObjectPath is deterministic per type and row', () => {

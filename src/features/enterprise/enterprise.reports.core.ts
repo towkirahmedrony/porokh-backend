@@ -124,6 +124,55 @@ export const USER_ACTIVITY_COLUMNS = [
 export const buildUserActivityCsv = (rows: readonly UserActivityRow[]): string =>
   rowsToCsv(USER_ACTIVITY_COLUMNS, rows as unknown as Record<string, unknown>[]);
 
+// ------------------------------------------
+// Per-user report-export allowlist
+// ------------------------------------------
+// Only a super admin may grant/revoke. Grants are stored as JSON in
+// app_configs (`report_export_grants`) so the restriction is enforced
+// without requiring a database migration to be applied first; entries carry
+// who granted them and when, for auditability.
+
+export const REPORT_GRANTS_CONFIG_KEY = 'report_export_grants';
+
+export interface ReportGrant {
+  user_id: string;
+  granted_by: string | null;
+  granted_at: string | null;
+}
+
+/** Parses the stored config value; unknown shapes degrade to "no grants". */
+export const parseReportGrants = (value: unknown): ReportGrant[] => {
+  if (!Array.isArray(value)) return [];
+  const grants: ReportGrant[] = [];
+  for (const entry of value) {
+    if (typeof entry === 'string' && entry.trim()) {
+      grants.push({ user_id: entry, granted_by: null, granted_at: null });
+    } else if (entry && typeof entry === 'object') {
+      const record = entry as Record<string, unknown>;
+      if (typeof record.user_id !== 'string' || !record.user_id.trim()) continue;
+      grants.push({
+        user_id: record.user_id,
+        granted_by: typeof record.granted_by === 'string' ? record.granted_by : null,
+        granted_at: typeof record.granted_at === 'string' ? record.granted_at : null,
+      });
+    }
+  }
+  return grants;
+};
+
+export const isReportExporter = (grants: readonly ReportGrant[], userId: string): boolean =>
+  grants.some((grant) => grant.user_id === userId);
+
+export const upsertReportGrant = (
+  grants: readonly ReportGrant[],
+  grant: ReportGrant
+): ReportGrant[] => [...grants.filter((g) => g.user_id !== grant.user_id), grant];
+
+export const removeReportGrant = (
+  grants: readonly ReportGrant[],
+  userId: string
+): ReportGrant[] => grants.filter((g) => g.user_id !== userId);
+
 /** Deterministic Storage object path for one export row. */
 export const reportObjectPath = (reportType: ReportType, reportId: number): string =>
   `${reportType}-${reportId}.csv`;
