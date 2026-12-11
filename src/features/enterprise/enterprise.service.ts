@@ -131,10 +131,16 @@ export const revokeAdminSession = async (id: string, accessToken: string) => {
   }
 };
 
-export const fetchSecurityLogs = async (accessToken: string) => {
-  const { data, error } = await createUserSupabaseClient(accessToken).from('security_audit_logs')
-    .select('id,actor_user_id,target_user_id,action,resource_type,resource_id,old_values,new_values,outcome,request_id,created_at')
-    .order('created_at', { ascending: false }).limit(100);
+// Access Logs tab shows admin *login* attempts (Admin ID, IP/device,
+// timestamp, login status), so this must read admin_login_history — the
+// table recordLoginActivity dual-writes to — not security_audit_logs
+// (actor/action/outcome rows), whose shape has no login_status and crashed
+// the panel. The route is already super-admin-guarded, so the service-role
+// client is used (same as fetchStaffActivitySummary).
+export const fetchSecurityLogs = async (_accessToken: string) => {
+  const { data, error } = await supabase.from('admin_login_history')
+    .select('id,admin_id,ip_address,device_details,login_at,login_status,failure_reason')
+    .order('login_at', { ascending: false }).limit(100);
   if (error) throw new Error('Failed to fetch security audit logs');
   return data;
 };
