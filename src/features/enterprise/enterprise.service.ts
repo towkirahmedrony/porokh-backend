@@ -112,12 +112,29 @@ export const toggleRolePermission = async (permId: number, role: string, accessT
 // ==========================================
 // 2. Active Sessions & Security Audit
 // ==========================================
+type ProfileLite = { id: string; full_name: string | null; email: string | null };
+
+/** Best-effort profile lookup so log/session rows can show a person's name
+ *  and email instead of a bare UUID. A failed lookup degrades to an empty
+ *  map (callers fall back to email/id), never to an error. */
+const fetchProfilesByIds = async (ids: Array<string | null | undefined>): Promise<Map<string, ProfileLite>> => {
+  const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))];
+  if (!unique.length) return new Map();
+  const { data } = await supabase.from('profiles').select('id,full_name,email').in('id', unique);
+  return new Map(((data ?? []) as ProfileLite[]).map((profile) => [profile.id, profile]));
+};
+
 export const fetchActiveSessions = async (accessToken: string) => {
   const { data, error } = await createUserSupabaseClient(accessToken).from('admin_auth_sessions')
     .select('id,user_id,created_at,last_seen_at,revoked_at,revoked_by')
     .is('revoked_at', null).order('created_at', { ascending: false }).limit(200);
   if (error) throw new Error('Failed to fetch sessions');
-  return data;
+  const profiles = await fetchProfilesByIds((data ?? []).map((row: any) => row.user_id));
+  return (data ?? []).map((row: any) => ({
+    ...row,
+    user_name: profiles.get(row.user_id)?.full_name ?? null,
+    user_email: profiles.get(row.user_id)?.email ?? null,
+  }));
 };
 
 export const revokeAdminSession = async (id: string, accessToken: string) => {
@@ -142,7 +159,12 @@ export const fetchSecurityLogs = async (_accessToken: string) => {
     .select('id,admin_id,ip_address,device_details,login_at,login_status,failure_reason')
     .order('login_at', { ascending: false }).limit(100);
   if (error) throw new Error('Failed to fetch security audit logs');
-  return data;
+  const profiles = await fetchProfilesByIds((data ?? []).map((row: any) => row.admin_id));
+  return (data ?? []).map((row: any) => ({
+    ...row,
+    admin_name: profiles.get(row.admin_id)?.full_name ?? null,
+    admin_email: profiles.get(row.admin_id)?.email ?? null,
+  }));
 };
 
 // ==========================================

@@ -135,10 +135,26 @@ export const fetchStaffActivitySummary = async (days: number) => {
   const rows = (logs ?? []) as StaffActivityLog[];
   const summary = summarizeStaffActivity(rows, new Date());
 
+  // Attach display names (best-effort) so per-staff rows can lead with a
+  // person's name and keep the email as the secondary line.
+  const userIds = [...new Set(rows.map((row) => row.user_id).filter(Boolean))] as string[];
+  const namesById = new Map<string, string | null>();
+  if (userIds.length) {
+    const { data: profiles } = await supabase.from('profiles').select('id,full_name').in('id', userIds);
+    for (const profile of profiles ?? []) namesById.set(profile.id, profile.full_name);
+  }
+  const withName = <T extends { user_id: string | null }>(entry: T) => ({
+    ...entry,
+    name: entry.user_id ? namesById.get(entry.user_id) ?? null : null,
+  });
+
   return {
     range_days: days,
     generated_at: new Date().toISOString(),
     ...summary,
+    staff: summary.staff.map(withName),
+    suspicious: summary.suspicious.map(withName),
+    failed_by_email: summary.failed_by_email.map(withName),
     recent_events: rows.slice(0, 50),
     history_available_from: rows.length > 0 ? rows[rows.length - 1].created_at : null,
   };

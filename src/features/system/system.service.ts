@@ -312,7 +312,24 @@ export const updateSupportTicket = async (id: string, updates: any) => {
 export const getAuditLogs = async () => {
   const { data, error } = await supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(100);
   if (error) throw error;
-  return data;
+  // Attach the actor's name/email (best-effort manual join on profiles.id)
+  // so the audit trail reads "who" in people terms, not a bare UUID.
+  // Rows with no user (system writes) or a deleted profile keep nulls and
+  // the client falls back to "System" / a short id.
+  const rows = data ?? [];
+  const actorIds = [...new Set(rows.map((row: any) => row.user_id).filter(Boolean))];
+  const profilesById = new Map<string, { full_name: string | null; email: string | null }>();
+  if (actorIds.length) {
+    const { data: profiles } = await supabase.from('profiles').select('id,full_name,email').in('id', actorIds);
+    for (const profile of profiles ?? []) {
+      profilesById.set(profile.id, { full_name: profile.full_name, email: profile.email });
+    }
+  }
+  return rows.map((row: any) => ({
+    ...row,
+    actor_name: profilesById.get(row.user_id)?.full_name ?? null,
+    actor_email: profilesById.get(row.user_id)?.email ?? null,
+  }));
 };
 
 export const createAuditLog = async (adminId: string, action: string, targetTable: string, targetId: string, details: any) => {
