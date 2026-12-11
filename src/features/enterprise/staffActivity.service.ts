@@ -155,7 +155,10 @@ export const fetchStaffActivitySummary = async (days: number) => {
     staff: summary.staff.map(withName),
     suspicious: summary.suspicious.map(withName),
     failed_by_email: summary.failed_by_email.map(withName),
-    recent_events: rows.slice(0, 50),
+    recent_events: rows.slice(0, 50).map((row) => ({
+      ...row,
+      staff_name: row.user_id ? namesById.get(row.user_id) ?? null : null,
+    })),
     history_available_from: rows.length > 0 ? rows[rows.length - 1].created_at : null,
   };
 };
