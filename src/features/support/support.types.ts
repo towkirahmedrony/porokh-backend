@@ -32,6 +32,8 @@ export interface SupportAttachment {
   name: string;
   mime_type: string;
   size: number;
+  /** Cloudinary public id, kept so an uploaded file can be cleaned up. */
+  public_id?: string;
 }
 
 export interface SupportTicketRecord {

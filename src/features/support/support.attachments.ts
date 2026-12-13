@@ -97,7 +97,8 @@ export const parseSupportAttachments = (
  */
 export const uploadSupportAttachments = async (
   attachments: ParsedSupportAttachment[],
-  userId: string
+  userId: string,
+  folder?: string
 ): Promise<SupportAttachment[]> => {
   if (attachments.length === 0) return [];
 
@@ -114,7 +115,7 @@ export const uploadSupportAttachments = async (
       const result = await cloudinary.uploader.upload(
         `data:${attachment.mimeType};base64,${attachment.base64}`,
         {
-          folder: `porokh_support/${userId}`,
+          folder: folder ?? `porokh_support/${userId}`,
           resource_type: 'image',
           allowed_formats: ['jpg', 'jpeg', 'png', 'webp'],
         }
@@ -125,6 +126,7 @@ export const uploadSupportAttachments = async (
         name: attachment.fileName,
         mime_type: attachment.mimeType,
         size: attachment.size,
+        public_id: result.public_id,
       });
     } catch {
       console.error('[support] attachment upload failed');
@@ -133,4 +135,19 @@ export const uploadSupportAttachments = async (
   }
 
   return uploaded;
+};
+
+/**
+ * Best-effort cleanup of an uploaded image (e.g. when the row that referenced
+ * it failed to insert). Errors are logged and swallowed: cleanup must never
+ * mask the original failure.
+ */
+export const destroySupportAttachment = async (publicId: string): Promise<void> => {
+  if (!publicId) return;
+  try {
+    configureCloudinary();
+    await cloudinary.uploader.destroy(publicId);
+  } catch {
+    console.error('[support] attachment cleanup failed');
+  }
 };

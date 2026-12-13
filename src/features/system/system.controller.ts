@@ -6,6 +6,7 @@ import speakeasy from 'speakeasy';
 import nodemailer from 'nodemailer';
 import { supabase } from '../../config/supabase';
 import { cache } from '../../lib/cache/cache';
+import { buildReportUpdate } from '../reports/reports.validation';
 import {
   UPDATE_POLICY_KEY,
   UpdatePolicyValidationError,
@@ -237,8 +238,12 @@ export const getSupportTickets = catchAsync(async (req: Request, res: Response) 
 
 export const updateSupportTicket = catchAsync(async (req: Request, res: Response) => {
   const adminId = req.user!.id;
-  const updates = { ...req.body };
+  const updates: Record<string, unknown> = { ...buildReportUpdate(req.body) };
+  if (Object.keys(updates).length === 0) {
+    return sendResponse(res, { statusCode: 400, success: false, message: 'Nothing to update' });
+  }
   if (updates.status === 'resolved') updates.resolved_by = adminId;
+  if (updates.status === 'pending') updates.resolved_by = null;
   const ticket = await SystemService.updateSupportTicket(req.params.id, updates);
   await SystemService.createAuditLog(adminId, 'UPDATE', 'user_reports', req.params.id, updates);
   sendResponse(res, { statusCode: 200, success: true, message: 'Ticket updated', data: ticket });

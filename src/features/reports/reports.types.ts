@@ -7,4 +7,5 @@ export interface CreateReportDTO {
   target_message_id?: string | null;
   target_user_id?: string | null;
   screenshot_url?: string | null;
+  screenshot?: { data_url: string; mime_type: string; file_name: string } | null;
 }

@@ -100,10 +100,10 @@ app.use(
   ],
   express.json({ limit: '1mb' })
 );
-// Support attachments arrive as base64 data URLs and are validated against a
-// 6 MB decoded total before anything is uploaded.
+// Support attachments and report screenshots arrive as base64 data URLs and
+// are validated (per-file decoded cap) before anything is uploaded.
 app.use(
-  ['/api/v1/support', '/api/v1/admin/support'],
+  ['/api/v1/support', '/api/v1/admin/support', '/api/v1/reports'],
   express.json({ limit: '12mb' })
 );
 // The APK is uploaded as the raw request body, not multipart: there is exactly

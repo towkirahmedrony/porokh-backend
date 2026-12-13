@@ -1,7 +1,39 @@
 import { supabaseAdmin } from '../../config/supabaseAdmin';
 import { CreateReportDTO } from './reports.types';
+import {
+  parseReportScreenshot,
+  validateCreateReport,
+} from './reports.validation';
+import {
+  destroySupportAttachment,
+  parseSupportAttachment,
+  uploadSupportAttachments,
+} from '../support/support.attachments';
+import { SupportAttachmentError } from '../support/support.errors';
 
 export const createReport = async (userId: string, data: CreateReportDTO) => {
+  // Validate before any upload so deterministic failures never orphan files.
+  validateCreateReport(data);
+
+  // An attached screenshot is uploaded before the report exists, so a failed
+  // upload fails the whole request instead of saving a report without it. A
+  // client-supplied screenshot_url is ignored: only uploaded files are stored.
+  const screenshotInput = parseReportScreenshot(data.screenshot);
+  let screenshotUrl: string | null = null;
+  let uploadedPublicId: string | null = null;
+  if (screenshotInput) {
+    const parsed = parseSupportAttachment(screenshotInput);
+    const [uploaded] = await uploadSupportAttachments(
+      [parsed],
+      userId,
+      `porokh_reports/${userId}`
+    );
+    screenshotUrl = uploaded?.url ?? null;
+    uploadedPublicId = uploaded?.public_id ?? null;
+    if (!screenshotUrl) {
+      throw new SupportAttachmentError('Attachment upload failed', 502);
+    }
+  }
   // ১. প্রথমে user_reports টেবিলে রিপোর্ট সেভ করা
   const { data: report, error: reportError } = await supabaseAdmin
     .from('user_reports')
@@ -14,13 +46,16 @@ export const createReport = async (userId: string, data: CreateReportDTO) => {
       target_exam_id: data.target_exam_id || null,
       target_message_id: data.target_message_id || null,
       target_user_id: data.target_user_id || null,
-      screenshot_url: data.screenshot_url || null,
+      screenshot_url: screenshotUrl,
       status: 'pending'
     })
     .select()
     .single();
 
   if (reportError) {
+    if (uploadedPublicId) {
+      await destroySupportAttachment(uploadedPublicId);
+    }
     throw new Error(`Failed to create report: ${reportError.message}`);
   }
 
