@@ -201,19 +201,103 @@ const hashedBatch = () =>
     normalizeImportQuestions([baseQuestion(), baseQuestion()], 'admin')
   );
 
-test('planImportBatch marks both copies duplicate when the subject already has the hash', () => {
+test('planImportBatch skips questions the duplicate check found exactly', () => {
   const items = hashedBatch();
-  const hash = items[0].content_hash!;
-  const existing = new Map([['sub_physics', new Map([[hash, 'existing-1']])]]);
+  const existingId = '8b0c9a44-1111-4111-8111-222233334444';
+  const decisions = [
+    {
+      index: 0,
+      status: 'exact_duplicate' as const,
+      existing_question_id: existingId,
+      matches: [
+        {
+          id: existingId,
+          slug: 'vector-cross-product',
+          subject_id: 'sub_physics',
+          chapter_id: 'chap_vectors',
+          status: 'draft',
+          match: 'exact' as const,
+          stem_bn: 'প্রশ্ন',
+          stem_en: 'Question',
+          correct_bn: 'খ',
+          correct_en: 'B',
+        },
+      ],
+    },
+    {
+      index: 1,
+      status: 'exact_duplicate' as const,
+      existing_question_id: existingId,
+      matches: [],
+    },
+  ];
 
-  const plan = planImportBatch(items, existing);
+  const plan = planImportBatch(items, decisions);
 
   assert.deepEqual(
     plan.map((row) => row.action),
     ['duplicate', 'duplicate']
   );
-  assert.equal(plan[0].existing_id, 'existing-1');
-  assert.deepEqual(importPlanCounts(plan), { total: 2, insert: 0, duplicate: 2, invalid: 0 });
+  assert.equal(plan[0].existing_id, existingId);
+  assert.deepEqual(importPlanCounts(plan), {
+    total: 2,
+    insert: 0,
+    duplicate: 2,
+    needs_review: 0,
+    invalid: 0,
+  });
+});
+
+test('planImportBatch sends same-stem / different-options hits to review', () => {
+  const items = withContentHashes(
+    normalizeImportQuestions([
+      baseQuestion(),
+      { ...baseQuestion(), body: { text_bn: 'অন্য প্রশ্ন', text_en: 'Other', image_url: null } },
+    ])
+  );
+  const existingId = '9c1d2b55-2222-4222-8222-333344445555';
+
+  const plan = planImportBatch(items, [
+    {
+      index: 0,
+      status: 'same_stem_diff_options',
+      matches: [
+        {
+          id: existingId,
+          slug: null,
+          subject_id: 'sub_physics',
+          chapter_id: 'chap_vectors',
+          status: 'draft',
+          match: 'stem',
+          stem_bn: 'প্রশ্ন',
+          stem_en: 'Question',
+          correct_bn: 'গ',
+          correct_en: 'C',
+        },
+      ],
+    },
+  ]);
+
+  assert.deepEqual(
+    plan.map((row) => row.action),
+    ['needs_review', 'insert']
+  );
+  assert.equal(plan[0].existing_id, existingId);
+  assert.ok(plan[0].errors[0].includes('reviewer'));
+});
+
+test('planImportBatch never inserts a question whose stem is empty', () => {
+  const items = hashedBatch();
+  const plan = planImportBatch(items, [
+    { index: 0, status: 'no_text', matches: [] },
+    { index: 1, status: 'new', matches: [] },
+  ]);
+
+  assert.deepEqual(
+    plan.map((row) => row.action),
+    ['invalid', 'insert']
+  );
+  assert.ok(plan[0].errors.some((error) => error.includes('stem is empty')));
 });
 
 test('planImportBatch reports the second in-batch copy as a duplicate and keeps the first', () => {

@@ -12,6 +12,13 @@ import {
   type NormalizedImportQuestion,
 } from './question.import';
 import {
+  buildDuplicateReport,
+  decideDuplicates,
+  type DuplicateCheckRow,
+  type DuplicateDecision,
+  type DuplicateReport,
+} from './question.import.duplicates';
+import {
   setPreparationCategories,
   type PreparationCategoryAssignment,
 } from './question.preparation.service';
@@ -24,13 +31,16 @@ import {
  * admin panel would produce. Unlike `saveBulkQuestions`, duplicates are
  * reported instead of silently dropped, and each question's outcome is
  * returned so the importer can keep failures for retry.
+ *
+ * Duplicate detection is ONE `check_question_duplicates` call per paper
+ * (chunked at 200 items), never a per-question query.
  */
 
-const HASH_LOOKUP_CHUNK = 200;
+const DUPLICATE_CHECK_CHUNK = 200;
 const INSERT_CHUNK = 500;
 const HISTORY_ACTION = 'question.import.batch';
 
-export type ImportRowStatus = 'imported' | 'duplicate' | 'failed' | 'invalid';
+export type ImportRowStatus = 'imported' | 'duplicate' | 'needs_review' | 'failed' | 'invalid';
 
 export interface ImportRowResult {
   index: number;
@@ -45,6 +55,7 @@ export interface ImportCounts {
   total: number;
   imported: number;
   duplicate: number;
+  needs_review: number;
   failed: number;
   invalid: number;
 }
@@ -54,6 +65,8 @@ export interface ImportBatchResult {
   dry_run: boolean;
   counts: ImportCounts;
   results: ImportRowResult[];
+  /** Short "N new, X exact duplicates…" summary shown before any write. */
+  duplicate_report: DuplicateReport;
 }
 
 export interface ImportQuestionsOptions {
@@ -70,6 +83,7 @@ export interface ImportHistoryEntry {
   total: number;
   imported: number;
   duplicate: number;
+  needs_review: number;
   failed: number;
   invalid: number;
   status: 'completed' | 'partial' | 'failed' | 'duplicate';
@@ -94,55 +108,47 @@ const buildCounts = (results: ImportRowResult[]): ImportCounts => ({
   total: results.length,
   imported: results.filter((row) => row.status === 'imported').length,
   duplicate: results.filter((row) => row.status === 'duplicate').length,
+  needs_review: results.filter((row) => row.status === 'needs_review').length,
   failed: results.filter((row) => row.status === 'failed').length,
   invalid: results.filter((row) => row.status === 'invalid').length,
 });
 
-/** Existing `(subject_id, content_hash)` pairs for this batch, in one query per subject. */
-const loadExistingHashes = async (
+/** The smallest shape the duplicate pre-check needs from a question. */
+const duplicateItem = (item: NormalizedImportQuestion): Record<string, unknown> => ({
+  body: item.payload.body,
+  options: item.payload.options,
+});
+
+/**
+ * Runs `check_question_duplicates` for the whole paper.
+ *
+ * One RPC call per chunk of 200 questions: no per-question queries and no ILIKE
+ * loops. Only questions that already failed local validation are left out,
+ * because they can never be inserted.
+ */
+const checkDuplicates = async (
   items: NormalizedImportQuestion[]
-): Promise<Map<string, Map<string, string>>> => {
-  const hashesBySubject = new Map<string, string[]>();
+): Promise<DuplicateDecision[]> => {
+  const candidates = items.filter((item) => item.errors.length === 0);
+  if (candidates.length === 0) return [];
 
-  for (const item of items) {
-    if (item.errors.length > 0 || !item.content_hash) continue;
+  const decisions: DuplicateDecision[] = [];
 
-    const subject = String(item.payload.subject_id ?? '');
-    if (!subject) continue;
+  for (let offset = 0; offset < candidates.length; offset += DUPLICATE_CHECK_CHUNK) {
+    const chunk = candidates.slice(offset, offset + DUPLICATE_CHECK_CHUNK);
+    const { data, error } = await supabase.rpc('check_question_duplicates', {
+      p_items: chunk.map(duplicateItem),
+    });
 
-    const list = hashesBySubject.get(subject) ?? [];
-    if (!list.includes(item.content_hash)) list.push(item.content_hash);
-    hashesBySubject.set(subject, list);
+    if (error) {
+      throw new Error(`Duplicate pre-check failed: ${error.message}`);
+    }
+
+    const rows = (Array.isArray(data) ? data : []) as DuplicateCheckRow[];
+    decisions.push(...decideDuplicates(chunk.map((item) => item.index), rows));
   }
 
-  const existing = new Map<string, Map<string, string>>();
-
-  await Promise.all(
-    Array.from(hashesBySubject.entries()).map(async ([subject, hashes]) => {
-      for (let offset = 0; offset < hashes.length; offset += HASH_LOOKUP_CHUNK) {
-        const chunk = hashes.slice(offset, offset + HASH_LOOKUP_CHUNK);
-        const { data, error } = await supabase
-          .from('questions')
-          .select('id, content_hash')
-          .eq('subject_id', subject)
-          .in('content_hash', chunk);
-
-        if (error) throw new Error(error.message);
-
-        const subjectIndex = existing.get(subject) ?? new Map<string, string>();
-
-        for (const row of data ?? []) {
-          const hash = (row as { content_hash?: unknown }).content_hash;
-          const id = (row as { id?: unknown }).id;
-          if (typeof hash === 'string' && typeof id === 'string') subjectIndex.set(hash, id);
-        }
-
-        existing.set(subject, subjectIndex);
-      }
-    })
-  );
-
-  return existing;
+  return decisions;
 };
 
 /**
@@ -196,6 +202,7 @@ const recordImportBatch = async (
       total: counts.total,
       imported: counts.imported,
       duplicate: counts.duplicate,
+      needs_review: counts.needs_review,
       failed: counts.failed,
       invalid: counts.invalid,
       source_label: options.sourceLabel ?? null,
@@ -210,8 +217,18 @@ const recordImportBatch = async (
   }
 };
 
-const insertOne = async (
-  item: NormalizedImportQuestion,
+/**
+ * Reads the canonical id out of a 23505 raised by
+ * `trg_questions_content_identity_guard`, whose DETAIL is
+ * `canonical_question_id=<uuid>`. Returns null for any other conflict.
+ */
+const canonicalIdFromError = (error: { message?: string; details?: string }): string | null => {
+  const detail = error.details ?? error.message ?? '';
+  const match = /canonical_question_id=([0-9a-f-]{36})/i.exec(detail);
+  return match ? match[1] : null;
+};
+
+const insertOne = async (  item: NormalizedImportQuestion,
   planRow: ImportPlanRow,
   options: ImportQuestionsOptions
 ): Promise<{ row: ImportRowResult; id?: string }> => {
@@ -239,10 +256,14 @@ const insertOne = async (
   }
 
   if (error?.code === '23505') {
+    // The DB trigger trg_questions_content_identity_guard is the last line of
+    // defence. Its DETAIL names the canonical row, so the importer can link to
+    // it instead of failing the question.
     return {
       row: {
         index: planRow.index,
         status: 'duplicate',
+        ...(canonicalIdFromError(error) ? { existing_question_id: canonicalIdFromError(error)! } : {}),
         errors: ['This question already exists in the question bank.'],
         warnings: planRow.warnings,
       },
@@ -274,17 +295,16 @@ export const importQuestions = async (
   const resolvedLists = await resolveReferences(normalized);
   const items = withContentHashes(assignResolvedExamReferences(normalized, resolvedLists));
 
-  const existing = await loadExistingHashes(items);
-  const plan = planImportBatch(items, existing);
+  const duplicates = await checkDuplicates(items);
+  const plan = planImportBatch(items, duplicates);
+  const duplicateReport = buildDuplicateReport(duplicates);
   const itemsByIndex = new Map(items.map((item) => [item.index, item]));
   const planByIndex = new Map(plan.map((row) => [row.index, row]));
 
   const results: ImportRowResult[] = plan.map((row) => ({
     index: row.index,
     status: row.action === 'insert' ? 'failed' : row.action,
-    ...(row.action === 'duplicate' && row.existing_id
-      ? { existing_question_id: row.existing_id }
-      : {}),
+    ...(row.existing_id ? { existing_question_id: row.existing_id } : {}),
     errors: row.errors,
     warnings: row.warnings,
   }));
@@ -299,10 +319,12 @@ export const importQuestions = async (
         total: planCounts.total,
         imported: planCounts.insert,
         duplicate: planCounts.duplicate,
+        needs_review: planCounts.needs_review,
         failed: 0,
         invalid: planCounts.invalid,
       },
       results,
+      duplicate_report: duplicateReport,
     };
   }
 
@@ -388,7 +410,7 @@ export const importQuestions = async (
   const counts = buildCounts(results);
   await recordImportBatch(batchId, options, counts);
 
-  return { batch_id: batchId, dry_run: false, counts, results };
+  return { batch_id: batchId, dry_run: false, counts, results, duplicate_report: duplicateReport };
 };
 
 /** Import batches recorded for the calling user, newest first. */
@@ -413,6 +435,7 @@ export const getQuestionImportHistory = async (
     const details = asRecord(record.details) ?? {};
     const imported = asCount(details.imported);
     const duplicate = asCount(details.duplicate);
+    const needsReview = asCount(details.needs_review);
     const failed = asCount(details.failed);
     const invalid = asCount(details.invalid);
 
@@ -421,7 +444,7 @@ export const getQuestionImportHistory = async (
         ? imported > 0
           ? 'partial'
           : 'failed'
-        : imported === 0 && duplicate > 0
+        : imported === 0 && (duplicate > 0 || needsReview > 0)
           ? 'duplicate'
           : 'completed';
 
@@ -434,6 +457,7 @@ export const getQuestionImportHistory = async (
       total: asCount(details.total),
       imported,
       duplicate,
+      needs_review: needsReview,
       failed,
       invalid,
       status,

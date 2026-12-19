@@ -74,6 +74,26 @@ All three require `admin`, `editor` or `teacher` plus the
 this workflow; the existing `/content/questions/import` JSON contract remains
 for the admin panel.
 
+### Duplicate pre-check (mandatory)
+
+Before any insert the import service sends every question of the paper in ONE
+call to `check_question_duplicates(p_items)` (chunked at 200 items). The result
+decides each question:
+
+- `new` — inserted.
+- `exact_duplicate` — skipped; `existing_question_id` carries the canonical id so
+  the caller can link the paper to it instead.
+- `same_stem_diff_options` — returned as `needs_review`; neither inserted nor
+  skipped until a human decides.
+- `no_text` — reported as invalid (empty stem).
+
+Every response (dry run included) carries `duplicate_report`
+(`N new, X exact duplicates, Y same-stem-different-options, Z malformed` plus
+the existing ids). A residual SQLSTATE `23505` from
+`trg_questions_content_identity_guard` is resolved from its
+`canonical_question_id` DETAIL. Details:
+[`docs/QUESTION_IMPORT_DUPLICATE_PRECHECK.md`](docs/QUESTION_IMPORT_DUPLICATE_PRECHECK.md).
+
 ### `EXAM_SUBMIT_GRACE_MS`
 
 A student's browser submits automatically when the countdown reaches zero. That

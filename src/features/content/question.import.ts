@@ -1,4 +1,5 @@
 import { QUESTION_STATUSES, buildQuestionContentHash, decideQuestionWrite } from './question.policy';
+import type { DuplicateDecision } from './question.import.duplicates';
 import { parsePreparationCategory, type PreparationCategory } from './question.preparation';
 import type { QuestionMappingInput } from './question.mapping';
 
@@ -120,7 +121,11 @@ export interface NormalizedImportQuestion {
 
 export interface ImportPlanRow {
   index: number;
-  action: 'insert' | 'duplicate' | 'invalid';
+  /**
+   * `needs_review` is a same-stem / different-options hit: the question is
+   * neither inserted nor skipped until a human decides.
+   */
+  action: 'insert' | 'duplicate' | 'needs_review' | 'invalid';
   existing_id?: string;
   errors: string[];
   warnings: string[];
@@ -130,6 +135,7 @@ export interface ImportPlanCounts {
   total: number;
   insert: number;
   duplicate: number;
+  needs_review: number;
   invalid: number;
 }
 
@@ -583,6 +589,7 @@ export const importPlanCounts = (rows: ImportPlanRow[]): ImportPlanCounts => ({
   total: rows.length,
   insert: rows.filter((row) => row.action === 'insert').length,
   duplicate: rows.filter((row) => row.action === 'duplicate').length,
+  needs_review: rows.filter((row) => row.action === 'needs_review').length,
   invalid: rows.filter((row) => row.action === 'invalid').length,
 });
 
@@ -594,11 +601,24 @@ export const importPlanCounts = (rows: ImportPlanRow[]): ImportPlanCounts => ({
  * already claimed that hash. Nothing is overwritten: duplicates are reported
  * and skipped.
  */
+/**
+ * Decides each question's fate before any insert, using the duplicate pre-check
+ * (`check_question_duplicates`, one call per paper) plus the in-batch check.
+ *
+ * - `exact_duplicate` reuses the canonical existing id; nothing is inserted.
+ * - `same_stem_diff_options` becomes `needs_review`: neither inserted nor
+ *   skipped until a human decides.
+ * - `no_text` (empty stem) is malformed and never inserted.
+ * - A question repeated twice in the same batch keeps the first copy.
+ *
+ * Nothing is ever overwritten: duplicates are reported and skipped.
+ */
 export const planImportBatch = (
   items: NormalizedImportQuestion[],
-  existingBySubject: Map<string, Map<string, string>> = new Map()
+  duplicates: DuplicateDecision[] = []
 ): ImportPlanRow[] => {
   const claimed = new Map<string, number>();
+  const duplicateByIndex = new Map(duplicates.map((row) => [row.index, row]));
 
   return items.map((item) => {
     const base = {
@@ -611,13 +631,39 @@ export const planImportBatch = (
       return { ...base, action: 'invalid' as const };
     }
 
+    const decision = duplicateByIndex.get(item.index);
+
+    if (decision?.status === 'no_text') {
+      return {
+        ...base,
+        action: 'invalid' as const,
+        errors: [...base.errors, 'The question stem is empty; the duplicate check could not compare it.'],
+      };
+    }
+
+    if (decision?.status === 'exact_duplicate' && decision.existing_question_id) {
+      return {
+        ...base,
+        action: 'duplicate' as const,
+        existing_id: decision.existing_question_id,
+        errors: ['This question already exists in the question bank.'],
+      };
+    }
+
+    if (decision?.status === 'same_stem_diff_options') {
+      const candidate = decision.matches.find((match) => match.match === 'stem');
+      return {
+        ...base,
+        action: 'needs_review' as const,
+        ...(candidate ? { existing_id: candidate.id } : {}),
+        errors: [
+          'The same question stem already exists with different options; a reviewer must decide.',
+        ],
+      };
+    }
+
     const subject = String(item.payload.subject_id ?? '');
     const key = `${subject}::${item.content_hash}`;
-
-    const existingId = existingBySubject.get(subject)?.get(item.content_hash);
-    if (existingId) {
-      return { ...base, action: 'duplicate' as const, existing_id: existingId };
-    }
 
     const firstIndex = claimed.get(key);
     if (firstIndex !== undefined) {
