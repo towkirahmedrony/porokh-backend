@@ -82,7 +82,6 @@ const PAPER_LIST_COLUMNS_WITH_UNIT = [
 
 /** Bounded reads used to enrich one list page without an N+1 query. */
 const MAX_PAGE_RESULT_ROWS = 10000;
-const MAX_OVERVIEW_QUESTION_ROWS = 20000;
 const MAX_OVERVIEW_ATTEMPT_ROWS = 5000;
 const POSTGREST_PAGE_SIZE = 1000;
 
@@ -747,10 +746,7 @@ export class ExamAdminService {
           .select(PAPER_LIST_COLUMNS)
           .order('created_at', { ascending: false })
           .limit(MAX_OVERVIEW_PAPERS),
-        supabase
-          .from('exam_paper_questions')
-          .select('exam_id')
-          .limit(MAX_OVERVIEW_QUESTION_ROWS),
+        supabase.rpc('admin_exam_question_counts'),
         supabase
           .from('exam_progress')
           .select('exam_id, last_updated_at')
@@ -778,6 +774,9 @@ export class ExamAdminService {
     }
 
     const papers = (papersResult.data ?? []) as AnyObject[];
+    // Counted in SQL, not by counting a capped row read: a capped read of
+    // `exam_paper_questions` reported papers whose links fell outside the cap as
+    // empty, which raised false "no questions" alerts for published papers.
     const questionCounts = countByExamId(linksResult.data as AnyObject[] | null);
     const activeAttempts = countByExamId(attemptsResult.data as AnyObject[] | null);
     const titleById = new Map(papers.map((paper) => [String(paper.id), String(paper.title ?? '')]));

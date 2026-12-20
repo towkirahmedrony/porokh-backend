@@ -140,7 +140,23 @@ const createBuilder = (table: string) => {
 
 const fakeSupabase = {
   from: (table: string) => createBuilder(table),
-  rpc: async () => ({ data: null, error: null }),
+  rpc: async (fn: string) => {
+    // Only `admin_exam_question_counts` is modelled: it returns one row per
+    // paper that has links, which is exactly what the overview counts.
+    if (fn !== 'admin_exam_question_counts') return { data: null, error: null };
+
+    const counts = new Map<string, number>();
+    for (const link of state.examPaperQuestions as Row[]) {
+      const examId = String(link?.exam_id ?? '');
+      if (!examId) continue;
+      counts.set(examId, (counts.get(examId) ?? 0) + 1);
+    }
+
+    return {
+      data: [...counts].map(([exam_id, question_count]) => ({ exam_id, question_count })),
+      error: null,
+    };
+  },
 };
 
 const nodeRequire = createRequire(__filename);
