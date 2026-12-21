@@ -3,6 +3,11 @@ import { supabase } from '../config/supabase';
 import sendResponse from '../lib/utils/response';
 import jwt from 'jsonwebtoken';
 import {
+  getCachedAccountState,
+  setCachedAccountState,
+} from './accountStateCache';
+
+import {
   beginSubmissionPhase,
   measureSupabaseOperation,
 } from '../features/exams/examSubmissionPerformance';
@@ -23,6 +28,11 @@ const readAccountState = async (
   req: AuthReq,
   userId: string
 ): Promise<{ state: AccountState | null; errorCode: string | null }> => {
+  // The admin panel opens a screen as a burst of parallel requests, each of
+  // which used to read the same profiles row. See accountStateCache.
+  const cached = getCachedAccountState(userId);
+  if (cached) return { state: cached, errorCode: null };
+
   const read = (columns: string) =>
     measureSupabaseOperation(req.submissionPerformance, 'profiles.read_account_status', () =>
       supabase.from('profiles').select(columns).eq('id', userId).maybeSingle()
@@ -31,13 +41,12 @@ const readAccountState = async (
   const first = await read('account_status, sessions_revoked_at');
 
   if (!first.error) {
-    return {
-      state: {
-        accountStatus: (first.data as any)?.account_status ?? null,
-        sessionsRevokedAt: (first.data as any)?.sessions_revoked_at ?? null,
-      },
-      errorCode: null,
+    const state = {
+      accountStatus: (first.data as any)?.account_status ?? null,
+      sessionsRevokedAt: (first.data as any)?.sessions_revoked_at ?? null,
     };
+    setCachedAccountState(userId, state);
+    return { state, errorCode: null };
   }
 
   // 42703 / PGRST204: the revocation column has not been migrated yet.
@@ -48,13 +57,12 @@ const readAccountState = async (
   console.warn('[auth] sessions_revoked_at is missing; session revocation is not enforced');
   const fallback = await read('account_status');
   if (fallback.error) return { state: null, errorCode: 'unavailable' };
-  return {
-    state: {
-      accountStatus: (fallback.data as any)?.account_status ?? null,
-      sessionsRevokedAt: null,
-    },
-    errorCode: null,
+  const state = {
+    accountStatus: (fallback.data as any)?.account_status ?? null,
+    sessionsRevokedAt: null,
   };
+  setCachedAccountState(userId, state);
+  return { state, errorCode: null };
 };
 
 interface AuthReq extends Request {

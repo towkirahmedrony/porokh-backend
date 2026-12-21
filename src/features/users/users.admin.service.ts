@@ -4,6 +4,7 @@ import { recordAdminAudit } from '../../lib/utils/adminAudit';
 import { isUuid } from '../../lib/utils/search';
 import { dhakaDayKey } from '../../lib/utils/time';
 import { computeStage } from '../../lib/utils/stage';
+import { invalidateAccountState } from '../../middlewares/accountStateCache';
 import { evaluateAccountRisk, type RiskAuditRow, type RiskDeviceRow } from './users.risk';
 import {
   UsersAdminError,
@@ -627,6 +628,10 @@ export const setAccountStatus = async (
 
   if (error) throw mapRpcError(error, 'The account status could not be changed');
 
+  // The middleware caches the account state for a few seconds; drop it here so
+  // the suspension is enforced on this instance at once.
+  invalidateAccountState(userId);
+
   await recordAdminAudit(actorId, `users.account.${status === 'active' ? 'reactivate' : 'suspend'}`, 'profiles', userId);
 
   return { user_id: userId, account_status: status, result: data ?? null };
@@ -649,6 +654,10 @@ export const forceLogoutUser = async (actorId: string, userId: string, accessTok
     }
     throw mapRpcError(error, 'The user sessions could not be revoked');
   }
+
+  // Same short-lived cache as above: a revoked session must not stay valid for
+  // the TTL on this instance.
+  invalidateAccountState(userId);
 
   await recordAdminAudit(actorId, 'users.sessions.force_logout', 'profile', userId);
 
