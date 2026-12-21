@@ -23,6 +23,14 @@ export const FIREBASE_HOSTING_ORIGINS = [
 ] as const;
 
 /**
+ * The admin panel origin. It moved from Firebase Hosting (target 'admin' ->
+ * 'parapoth-studio') to Cloudflare Pages on 2026-12-21, so the new origin has
+ * to pass the same preflight. Preview deployments and custom domains belong in
+ * CLIENT_URL instead of this list.
+ */
+export const ADMIN_PANEL_ORIGINS = ['https://porokh-admin.pages.dev'] as const;
+
+/**
  * The public marketing site (porokh-website). It reads
  * `GET /api/v1/releases/latest` from the browser to render the APK download
  * section, so its origin has to pass the preflight. A custom domain belongs in
@@ -80,6 +88,7 @@ export const buildAllowedOrigins = ({
   const origins = [
     ...CAPACITOR_ORIGINS,
     ...FIREBASE_HOSTING_ORIGINS,
+    ...ADMIN_PANEL_ORIGINS,
     ...MARKETING_ORIGINS,
     ...CLIENT_DEMO_ORIGINS,
     ...parseClientUrls(clientUrl),

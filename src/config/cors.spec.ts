@@ -33,6 +33,11 @@ test('deployed Firebase origins are allowed in production', () => {
   }
 });
 
+test('admin panel origin on Cloudflare Pages is allowed in production', () => {
+  const origins = buildAllowedOrigins({ clientUrl: '', nodeEnv: 'production' });
+  assert.ok(origins.includes('https://porokh-admin.pages.dev'));
+});
+
 test('client demo deployment origins are allowed in production', () => {
   const origins = buildAllowedOrigins({ clientUrl: '', nodeEnv: 'production' });
   for (const origin of ['https://parapoth.vercel.app', 'https://parapoth-porokhbd.vercel.app']) {
