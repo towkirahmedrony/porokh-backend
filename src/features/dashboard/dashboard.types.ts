@@ -202,3 +202,20 @@ export interface ActivityResponse {
   offset: number;
   hasMore: boolean;
 }
+/**
+ * One dashboard payload for the whole screen.
+ *
+ * The panel used to fire four requests (overview, analytics, health, activity)
+ * on open, and each one paid its own token verification and TTL-cache lookup.
+ * They are independent reads, so they are fetched together here and the client
+ * derives its four hooks from this single response.
+ *
+ * activity is null when the caller lacks the audit-log permission; the other
+ * three sections are always present.
+ */
+export interface DashboardBundleResponse {
+  overview: OverviewResponse;
+  analytics: AnalyticsResponse;
+  health: HealthResponse;
+  activity: ActivityResponse | null;
+}

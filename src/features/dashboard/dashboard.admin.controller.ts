@@ -17,6 +17,8 @@ const OVERVIEW_TTL_MS = 30_000;
 const ANALYTICS_TTL_MS = 30_000;
 const HEALTH_TTL_MS = 15_000;
 const ACTIVITY_TTL_MS = 10_000;
+const DEFAULT_ACTIVITY_LIMIT = 8;
+const MAX_ACTIVITY_LIMIT = 50;
 
 type DashboardRequest = Request & { userRole?: string; accessToken?: string };
 
@@ -97,6 +99,54 @@ export const getHealth = catchAsync(async (req: Request, res: Response) => {
     success: true,
     message: 'Dashboard health fetched successfully',
     data,
+  });
+});
+
+/**
+ * Overview + analytics + health in one round trip.
+ *
+ * The four dashboard reads are independent, so the admin panel opened a screen
+ * with four authenticated requests in flight and each repeated the same token
+ * verification. This endpoint verifies once and shares the work. The per-section
+ * TTL caches are reused unchanged, so a warm cache still answers without
+ * touching the database.
+ *
+ * The activity feed stays optional: it carries another account's audit trail and
+ * is only included when this admin holds the audit-log permission.
+ */
+export const getBundle = catchAsync(async (req: Request, res: Response) => {
+  const range = parseDashboardRange(queryString(req.query.from), queryString(req.query.to));
+  const capabilities = await resolveCapabilities(req);
+  const role = roleOf(req);
+
+  const requested = Number.parseInt(queryString(req.query.activityLimit) ?? '8', 10);
+  const activityLimit =
+    Number.isFinite(requested) && requested > 0
+      ? Math.min(requested, MAX_ACTIVITY_LIMIT)
+      : DEFAULT_ACTIVITY_LIMIT;
+
+  const [overview, analytics, health, activity] = await Promise.all([
+    withDashboardCache(`overview:${role}:${range.fromIso}:${range.toIso}`, OVERVIEW_TTL_MS, () =>
+      dashboardService.getOverview(range, capabilities)
+    ),
+    withDashboardCache(`analytics:${role}:${range.fromIso}:${range.toIso}`, ANALYTICS_TTL_MS, () =>
+      dashboardService.getAnalytics(range)
+    ),
+    withDashboardCache(`health:${role}`, HEALTH_TTL_MS, () =>
+      dashboardService.getHealth(role)
+    ),
+    capabilities.auditLogs
+      ? withDashboardCache(`activity:${activityLimit}:0`, ACTIVITY_TTL_MS, () =>
+          dashboardService.getActivity(activityLimit, 0)
+        )
+      : Promise.resolve(null),
+  ]);
+
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: 'Dashboard bundle fetched successfully',
+    data: { overview, analytics, health, activity },
   });
 });
 

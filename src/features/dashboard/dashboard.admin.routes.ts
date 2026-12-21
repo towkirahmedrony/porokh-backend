@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getActivity, getAnalytics, getHealth, getOverview } from './dashboard.admin.controller';
+import { getActivity, getAnalytics, getBundle, getHealth, getOverview } from './dashboard.admin.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
 import { requirePermission } from '../../middlewares/requirePermission';
@@ -17,6 +17,7 @@ router.use(
   requirePermission(PERMISSIONS.ANALYTICS_READ)
 );
 
+router.get('/bundle', getBundle);
 router.get('/overview', getOverview);
 // Kept for older admin builds that still call the original stats path.
 router.get('/stats', getOverview);
