@@ -2,11 +2,25 @@ import { Request, Response } from 'express';
 import catchAsync from '../../lib/utils/catchAsync';
 import sendResponse from '../../lib/utils/response';
 import { ExamAdminService } from './exams.admin.service';
+import { cache } from '../../lib/cache/cache';
+
+/** List and overview payloads are multi-query aggregates that staff refresh
+ * in loops while editing a paper. A short TTL keeps them honest: a publish or
+ * delete is visible within half a minute without any invalidation wiring. */
+const EXAMS_ADMIN_DOMAIN = 'admin-exams';
+const EXAMS_LIST_TTL_SECONDS = 20;
+const EXAMS_OVERVIEW_TTL_SECONDS = 30;
+
 import { parseExamAdminQuery } from './exams.admin.query';
 
 export const getAllExams = catchAsync(async (req: Request, res: Response) => {
   const query = parseExamAdminQuery(req.query as Record<string, unknown>);
-  const result = await ExamAdminService.getAllExams(query);
+  const result = await cache.readThrough(
+    EXAMS_ADMIN_DOMAIN,
+    JSON.stringify(query),
+    EXAMS_LIST_TTL_SECONDS,
+    () => ExamAdminService.getAllExams(query)
+  );
   sendResponse(res, {
     statusCode: 200,
     success: true,
@@ -20,7 +34,12 @@ export const getAllExams = catchAsync(async (req: Request, res: Response) => {
  * papers, submissions and the papers that block publication.
  */
 export const getExamOverview = catchAsync(async (_req: Request, res: Response) => {
-  const result = await ExamAdminService.getOverview();
+  const result = await cache.readThrough(
+    EXAMS_ADMIN_DOMAIN,
+    'overview',
+    EXAMS_OVERVIEW_TTL_SECONDS,
+    () => ExamAdminService.getOverview()
+  );
   sendResponse(res, {
     statusCode: 200,
     success: true,
@@ -31,7 +50,12 @@ export const getExamOverview = catchAsync(async (_req: Request, res: Response) =
 
 /** Exam counts per university and unit, for the breakdown card and the filters. */
 export const getExamScopeSummary = catchAsync(async (_req: Request, res: Response) => {
-  const result = await ExamAdminService.getScopeSummary();
+  const result = await cache.readThrough(
+    EXAMS_ADMIN_DOMAIN,
+    'scope-summary',
+    EXAMS_OVERVIEW_TTL_SECONDS,
+    () => ExamAdminService.getScopeSummary()
+  );
   sendResponse(res, {
     statusCode: 200,
     success: true,

@@ -20,6 +20,8 @@ const invalidateUnitCaches = async (unitId: string, institutionId: string): Prom
     cache.deleteEntry('admission-unit', unitId),
     cache.deleteEntry('admission-units', institutionId),
     cache.deleteEntry('qbank', 'scope-catalog'),
+    cache.deleteEntry('admin-admission', 'universities'),
+    cache.deleteEntry('admin-admission', `units:${institutionId}`),
   ]);
 };
 

@@ -2,6 +2,14 @@ import { Request, Response } from 'express';
 import catchAsync from '../../lib/utils/catchAsync';
 import sendResponse from '../../lib/utils/response';
 import { AdmissionAdminService } from './admissions.admin.service';
+import { cache } from '../../lib/cache/cache';
+
+/** The university list aggregates every admission unit, and a unit list adds
+ * paper counts; both are read far more often than they are edited. Writes in
+ * the service drop these two keys, so the TTL is only a backstop. */
+const ADMISSION_ADMIN_DOMAIN = 'admin-admission';
+const ADMISSION_ADMIN_TTL_SECONDS = 120;
+
 import {
   parseAdmissionId,
   parseAdmissionUnitStatus,
@@ -10,7 +18,12 @@ import {
 } from './admissions.validation';
 
 export const listUniversities = catchAsync(async (_req: Request, res: Response) => {
-  const universities = await AdmissionAdminService.listUniversities();
+  const universities = await cache.readThrough(
+    ADMISSION_ADMIN_DOMAIN,
+    'universities',
+    ADMISSION_ADMIN_TTL_SECONDS,
+    () => AdmissionAdminService.listUniversities()
+  );
 
   sendResponse(res, {
     statusCode: 200,
@@ -22,7 +35,12 @@ export const listUniversities = catchAsync(async (_req: Request, res: Response) 
 
 export const listUnits = catchAsync(async (req: Request, res: Response) => {
   const universityId = parseAdmissionId(req.params.universityId, 'university id');
-  const result = await AdmissionAdminService.listUnits(universityId);
+  const result = await cache.readThrough(
+    ADMISSION_ADMIN_DOMAIN,
+    `units:${universityId}`,
+    ADMISSION_ADMIN_TTL_SECONDS,
+    () => AdmissionAdminService.listUnits(universityId)
+  );
 
   sendResponse(res, {
     statusCode: 200,

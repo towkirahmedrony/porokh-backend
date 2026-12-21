@@ -5,6 +5,16 @@ import * as UsersAdminService from './users.admin.service';
 import * as UsersRolesService from './users.roles.service';
 import { parseDirectoryQuery, toCsv, MAX_EXPORT_ROWS } from './users.admin.query';
 import { UsersAdminError } from './users.admin.types';
+import { cache } from '../../lib/cache/cache';
+
+/** The directory runs dozens of Supabase reads per request and staff open it
+ * far more often than accounts change, so a short shared TTL removes most of
+ * that work. The TTL bounds staleness after a write, so no invalidation is
+ * wired here. */
+const USERS_CACHE_DOMAIN = 'admin-users';
+const DIRECTORY_TTL_SECONDS = 30;
+const RISK_TTL_SECONDS = 60;
+
 
 const actorOf = (req: Request): string => {
   const actorId = (req as any).user?.id;
@@ -20,7 +30,12 @@ const tokenOf = (req: Request): string => {
 
 export const getUsersList = catchAsync(async (req: Request, res: Response) => {
   const query = parseDirectoryQuery(req.query as Record<string, unknown>);
-  const result = await UsersAdminService.listUsers(query);
+  const result = await cache.readThrough(
+    USERS_CACHE_DOMAIN,
+    JSON.stringify(query),
+    DIRECTORY_TTL_SECONDS,
+    () => UsersAdminService.listUsers(query)
+  );
   sendResponse(res, { statusCode: 200, success: true, message: 'Users retrieved successfully', data: result });
 });
 
@@ -109,7 +124,12 @@ export const adjustBalance = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const getRiskAccounts = catchAsync(async (_req: Request, res: Response) => {
-  const data = await UsersAdminService.listRiskAccounts();
+  const data = await cache.readThrough(
+    USERS_CACHE_DOMAIN,
+    'risk-accounts',
+    RISK_TTL_SECONDS,
+    () => UsersAdminService.listRiskAccounts()
+  );
   sendResponse(res, { statusCode: 200, success: true, message: 'Risk data retrieved', data });
 });
 
