@@ -1,51 +1,51 @@
 import { Router } from 'express';
 import * as monetizationController from './monetization.controller';
 
-// Named import ব্যবহার করা হলো। 
-// (যদি আপনার ফাইলে default export থাকে, তবে ব্র্যাকেট {} সরিয়ে দেবেন)
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
-import { requirePermission } from '../../middlewares/requirePermission';
+import { requireStaffAccess } from '../../middlewares/staffAccessGuard';
 import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 const router = Router();
 
-// এই রাউটগুলো মূলত এডমিনদের জন্য
 router.use(requireAuth);
-router.use(rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUOTAS_MANAGE));
+router.use(rbacGuard([...STAFF_ROLES]));
+
+const read = requireStaffAccess(PERMISSIONS.QUOTAS_MANAGE, 'read');
+const write = requireStaffAccess(PERMISSIONS.QUOTAS_MANAGE, 'write');
 
 // Plans
 router.route('/plans')
-  .get(monetizationController.getPlans)
-  .post(monetizationController.createPlan);
-router.delete('/plans/:id', monetizationController.deletePlan);
+  .get(read, monetizationController.getPlans)
+  .post(write, monetizationController.createPlan);
+router.delete('/plans/:id', write, monetizationController.deletePlan);
 
 // Coupons
 router.route('/coupons')
-  .get(monetizationController.getCoupons)
-  .post(monetizationController.createCoupon);
-router.delete('/coupons/:code', monetizationController.deleteCoupon);
+  .get(read, monetizationController.getCoupons)
+  .post(write, monetizationController.createCoupon);
+router.delete('/coupons/:code', write, monetizationController.deleteCoupon);
 
 // Gamification - Achievements
 router.route('/achievements')
-  .get(monetizationController.getAchievements)
-  .post(monetizationController.createAchievement);
+  .get(read, monetizationController.getAchievements)
+  .post(write, monetizationController.createAchievement);
 
 // Gamification - Quests
 router.route('/quests')
-  .get(monetizationController.getQuests)
-  .post(monetizationController.createQuest);
+  .get(read, monetizationController.getQuests)
+  .post(write, monetizationController.createQuest);
 
-// Manual Override
-router.post('/manual-override', monetizationController.grantManualOverride);
+// Manual Override (writes entitlements, so read-only staff are blocked)
+router.post('/manual-override', write, monetizationController.grantManualOverride);
 
 // Marketplace Items
 router.route('/marketplace-items')
-  .get(monetizationController.getMarketplaceItems)
-  .post(monetizationController.createMarketplaceItem);
+  .get(read, monetizationController.getMarketplaceItems)
+  .post(write, monetizationController.createMarketplaceItem);
 
 router.route('/marketplace-items/:id')
-  .put(monetizationController.updateMarketplaceItem)
-  .delete(monetizationController.deleteMarketplaceItem);
+  .put(write, monetizationController.updateMarketplaceItem)
+  .delete(write, monetizationController.deleteMarketplaceItem);
 
 export default router;

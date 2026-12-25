@@ -160,7 +160,8 @@ const fakeSupabase = {
       return { data: { user: null }, error: { message: 'invalid token' } };
     },
   },
-  rpc: async () => ({ data: null, error: null }),
+  rpc: async (name: string) =>
+    name === 'staff_access_allows' ? { data: state.hasPermission, error: null } : { data: null, error: null },
 };
 
 const nodeRequire = createRequire(__filename);

@@ -2,18 +2,18 @@ import { Router } from 'express';
 import { syncVectorIndex, chatWithAI, explainQuestion, getAiConfig, updateAiConfig, extractQuestions } from './ai.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
-import { requirePermission } from '../../middlewares/requirePermission';
+import { requireStaffAccess } from '../../middlewares/staffAccessGuard';
 import { PERMISSIONS } from '../../middlewares/authorization';
 import { rateLimit } from '../../middlewares/rateLimit';
 
 const router = Router();
 
 // Config routes (Admin only)
-router.get('/config', requireAuth, rbacGuard(['admin']), getAiConfig);
-router.post('/config', requireAuth, rbacGuard(['admin']), updateAiConfig);
+router.get('/config', requireAuth, rbacGuard(['admin']), requireStaffAccess(PERMISSIONS.SETTINGS_MANAGE, 'read'), getAiConfig);
+router.post('/config', requireAuth, rbacGuard(['admin']), requireStaffAccess(PERMISSIONS.SETTINGS_MANAGE, 'write'), updateAiConfig);
 
 // Vector Sync (Admin only)
-router.post('/sync-embeddings', requireAuth, rbacGuard(['admin']), syncVectorIndex);
+router.post('/sync-embeddings', requireAuth, rbacGuard(['admin']), requireStaffAccess(PERMISSIONS.SETTINGS_MANAGE, 'write'), syncVectorIndex);
 
 // Chat (Any logged in user). Both routes call a paid Gemini API, so they are
 // capped per user and counted in Redis when it is available.
@@ -37,7 +37,7 @@ router.post(
   '/extract-questions',
   requireAuth,
   rbacGuard(['admin', 'editor', 'teacher']),
-  requirePermission(PERMISSIONS.QUESTIONS_MANAGE),
+  requireStaffAccess(PERMISSIONS.QUESTIONS_MANAGE, 'write'),
   rateLimit({ windowMs: 10 * 60 * 1000, max: 20, keyPrefix: 'ai:extract', distributed: true }),
   extractQuestions
 );

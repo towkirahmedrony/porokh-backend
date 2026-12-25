@@ -276,6 +276,9 @@ const defaultRpc = (name: string, args: Row): { data?: any; error?: any } => {
       error: null,
     };
   }
+  if (name === 'staff_access_allows') {
+    return { data: state.grantedPermissions.has(String(args.p_action)), error: null };
+  }
   if (name === 'register_admin_auth_session') return { data: 'session-record', error: null };
   return { data: null, error: null };
 };

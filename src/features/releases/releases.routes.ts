@@ -2,7 +2,7 @@ import { Router } from 'express';
 import * as ReleaseController from './releases.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
-import { requirePermission } from '../../middlewares/requirePermission';
+import { requireStaffAccess } from '../../middlewares/staffAccessGuard';
 import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 /**
@@ -26,11 +26,11 @@ const adminReleaseRoutes = Router();
 adminReleaseRoutes.use(
   requireAuth,
   rbacGuard([...STAFF_ROLES]),
-  requirePermission(PERMISSIONS.SETTINGS_MANAGE)
+  requireStaffAccess(PERMISSIONS.SETTINGS_MANAGE, 'read')
 );
 
 adminReleaseRoutes.get('/apk', ReleaseController.getAdminRelease);
-adminReleaseRoutes.post('/apk', ReleaseController.uploadRelease);
-adminReleaseRoutes.delete('/apk', ReleaseController.deleteRelease);
+adminReleaseRoutes.post('/apk', requireStaffAccess(PERMISSIONS.SETTINGS_MANAGE, 'write'), ReleaseController.uploadRelease);
+adminReleaseRoutes.delete('/apk', requireStaffAccess(PERMISSIONS.SETTINGS_MANAGE, 'write'), ReleaseController.deleteRelease);
 
 export { publicReleaseRoutes, adminReleaseRoutes };

@@ -40,8 +40,15 @@ test('admission admin router authenticates, checks an active admin role, and che
   assert.ok(!stack[1]?.route, 'rbacGuard must be router-level');
   assert.equal(stack[1]?.handle?.length, 3);
 
-  assert.ok(!stack[2]?.route, 'requirePermission must be router-level');
-  assert.equal(stack[2]?.handle?.length, 3);
+  // Every staff route declares its own access check (permission + read/write).
+  const routeLayers = stack.filter((layer) => layer.route);
+  assert.ok(routeLayers.length > 0);
+  for (const layer of routeLayers) {
+    assert.ok(
+      layer.route.stack.some((handler: any) => handler.name === 'staffAccessGuard'),
+      `${layer.route.path} must declare staff access`
+    );
+  }
 });
 
 test('admission admin router exposes only the Phase 2 management surface', () => {

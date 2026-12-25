@@ -158,6 +158,7 @@ const fakeSupabase = {
   },
   rpc: async (name: string) => {
     if (name === 'has_permission') return { data: true, error: null };
+    if (name === 'staff_access_allows') return { data: true, error: null };
     if (name === 'get_user_access') return { data: { ...state.access }, error: null };
 
     if (name === 'consume_quota') {

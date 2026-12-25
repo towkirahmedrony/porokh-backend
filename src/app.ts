@@ -55,6 +55,7 @@ import referralRoutes from './features/referral/referral.routes';
 import { contactRoutes } from './features/contact/contact.routes';
 import reportRoutes from './features/reports/reports.routes'; 
 import { accessRoutes } from './features/access/access.routes';
+import staffAccessRoutes from './features/staff-access/staffAccess.routes';
 
 // Android APK distribution (public download + admin publish/delete)
 import {
@@ -243,6 +244,7 @@ app.use('/api/v1/admin/users', usersAdminRoutes);
 app.use('/api/v1/admin/hsc-batches', hscBatchesAdminRoutes);
 app.use('/api/v1/admin/groups', groupAdminRoutes);
 app.use('/api/v1/admin/access', accessRoutes.adminAccess);
+app.use('/api/v1/admin/staff-access', staffAccessRoutes);
 
 // Frontend Compatibility Routes 
 app.use('/content', contentRoutes);

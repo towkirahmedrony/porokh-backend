@@ -20,51 +20,51 @@ import {
 } from './exam.generation.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
-import { requirePermission } from '../../middlewares/requirePermission';
+import { requireStaffAccess } from '../../middlewares/staffAccessGuard';
 import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 const router = Router();
 
 // প্রোডাকশনে যাওয়ার সময় এই মিডলওয়্যারগুলো আনকমেন্ট করে দেবেন
-router.use(requireAuth, rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.EXAMS_MANAGE));
+router.use(requireAuth, rbacGuard([...STAFF_ROLES]));
 
 // জেনারেল রাউটস
-router.get('/', getAllExams);
-router.post('/', createExam);
-router.post('/auto-fetch', autoFetchQuestions);
-router.post('/punish', requirePermission(PERMISSIONS.USER_MANAGE), punishUser);
-router.post('/recover-session', recoverSession);
+router.get('/', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'read'), getAllExams);
+router.post('/', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'write'), createExam);
+router.post('/auto-fetch', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'write'), autoFetchQuestions);
+router.post('/punish', requireStaffAccess(PERMISSIONS.USER_MANAGE, 'write'), punishUser);
+router.post('/recover-session', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'write'), recoverSession);
 
 // Static paths must be registered before `/:id`, otherwise Express would treat
 // "eligible-questions" as an exam id.
-router.get('/overview', getExamOverview);
-router.get('/scope-summary', getExamScopeSummary);
-router.get('/authoring-options', getAuthoringOptions);
-router.get('/eligible-questions', getEligibleQuestions);
+router.get('/overview', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'read'), getExamOverview);
+router.get('/scope-summary', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'read'), getExamScopeSummary);
+router.get('/authoring-options', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'read'), getAuthoringOptions);
+router.get('/eligible-questions', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'read'), getEligibleQuestions);
 
 // Automatic generation. The selection itself is a SECURITY DEFINER database
 // function reachable only through this service-role backend, so a student token
 // cannot draw or write a question set.
-router.post('/generation/preview', previewGeneratedExam);
-router.post('/generation/regenerate', regenerateGeneratedQuestions);
-router.post('/generation', createGeneratedExam);
+router.post('/generation/preview', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'read'), previewGeneratedExam);
+router.post('/generation/regenerate', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'read'), regenerateGeneratedQuestions);
+router.post('/generation', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'write'), createGeneratedExam);
 
 // Exam generation templates: configurations only, never a frozen question set.
-router.get('/templates', listExamTemplates);
-router.post('/templates', createExamTemplate);
-router.get('/templates/:id', getExamTemplate);
-router.put('/templates/:id', updateExamTemplate);
-router.post('/templates/:id/duplicate', duplicateExamTemplate);
-router.delete('/templates/:id', deleteExamTemplate);
+router.get('/templates', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'read'), listExamTemplates);
+router.post('/templates', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'write'), createExamTemplate);
+router.get('/templates/:id', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'read'), getExamTemplate);
+router.put('/templates/:id', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'write'), updateExamTemplate);
+router.post('/templates/:id/duplicate', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'write'), duplicateExamTemplate);
+router.delete('/templates/:id', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'write'), deleteExamTemplate);
 
 // ID নির্ভর রাউটস
-router.get('/:id', getExamDetails);
-router.patch('/:id', updateExam);
-router.delete('/:id', deleteExam);
-router.patch('/:id/publish', togglePublish);
-router.post('/:id/regenerate-questions', regenerateExamQuestions);
-router.get('/:id/generation-state', getExamGenerationState);
-router.get('/:id/live-progress', getLiveProgress);
-router.get('/:id/leaderboard', getLeaderboard);
+router.get('/:id', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'read'), getExamDetails);
+router.patch('/:id', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'write'), updateExam);
+router.delete('/:id', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'write'), deleteExam);
+router.patch('/:id/publish', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'write'), togglePublish);
+router.post('/:id/regenerate-questions', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'write'), regenerateExamQuestions);
+router.get('/:id/generation-state', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'read'), getExamGenerationState);
+router.get('/:id/live-progress', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'read'), getLiveProgress);
+router.get('/:id/leaderboard', requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'read'), getLeaderboard);
 
 export const ExamAdminRoutes = router;

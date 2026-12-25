@@ -2,7 +2,7 @@ import { Router } from 'express';
 import * as MediaController from './media.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rbacGuard } from '../../middlewares/rbacGuard';
-import { requirePermission } from '../../middlewares/requirePermission';
+import { requireStaffAccess } from '../../middlewares/staffAccessGuard';
 import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 
 const router = Router();
@@ -16,15 +16,15 @@ router.post('/', MediaController.saveMedia);
 
 // Asset Management
 router.get('/', MediaController.getMediaAssets);
-router.get('/trash', rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), MediaController.getTrashAssets);
-router.get('/unused', rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), MediaController.scanUnusedMedia);
+router.get('/trash', rbacGuard([...STAFF_ROLES]), requireStaffAccess(PERMISSIONS.QUESTIONS_MANAGE, 'read'), MediaController.getTrashAssets);
+router.get('/unused', rbacGuard([...STAFF_ROLES]), requireStaffAccess(PERMISSIONS.QUESTIONS_MANAGE, 'read'), MediaController.scanUnusedMedia);
 
 // Updates
-router.put('/:id', rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), MediaController.updateMedia); // নতুন রাউট
+router.put('/:id', rbacGuard([...STAFF_ROLES]), requireStaffAccess(PERMISSIONS.QUESTIONS_MANAGE, 'write'), MediaController.updateMedia); // নতুন রাউট
 
 // Actions (Soft Delete, Restore, Force Delete)
-router.post('/soft-delete', rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), MediaController.softDeleteMediaAssets);
-router.post('/restore', rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), MediaController.restoreMediaAssets);
-router.post('/delete', rbacGuard([...STAFF_ROLES]), requirePermission(PERMISSIONS.QUESTIONS_MANAGE), MediaController.forceDeleteMediaAssets);
+router.post('/soft-delete', rbacGuard([...STAFF_ROLES]), requireStaffAccess(PERMISSIONS.QUESTIONS_MANAGE, 'write'), MediaController.softDeleteMediaAssets);
+router.post('/restore', rbacGuard([...STAFF_ROLES]), requireStaffAccess(PERMISSIONS.QUESTIONS_MANAGE, 'write'), MediaController.restoreMediaAssets);
+router.post('/delete', rbacGuard([...STAFF_ROLES]), requireStaffAccess(PERMISSIONS.QUESTIONS_MANAGE, 'write'), MediaController.forceDeleteMediaAssets);
 
 export default router;

@@ -56,6 +56,7 @@ const createRbacBuilder = (table: string) => {
 };
 
 const fakeSupabase = {
+  rpc: async () => ({ data: state.permissionGranted, error: null }),
   auth: {
     getUser: async (token: string) => {
       const id = usersByToken[token];

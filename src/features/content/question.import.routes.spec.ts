@@ -45,7 +45,9 @@ const stub = (request: string, exports: ModuleExports): void => {
   } as never;
 };
 
-stub('../../config/supabase', { supabase: {} });
+stub('../../config/supabase', {
+  supabase: { rpc: async (name: string) => ({ data: name === 'staff_access_allows' ? true : null, error: null }) },
+});
 stub('../../config/supabaseAdmin', { supabaseAdmin: {} });
 stub('../../config/publicSupabase', { publicSupabase: {} });
 stub('../../config/supabaseAuth', { supabaseAuth: {} });

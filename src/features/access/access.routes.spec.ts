@@ -73,6 +73,7 @@ const fakeSupabase = {
     state.rpcCalls.push(name);
 
     if (name === 'get_quota_status') return { data: QUOTA_STATUS, error: null };
+    if (name === 'staff_access_allows') return { data: true, error: null };
 
     return { data: null, error: null };
   },

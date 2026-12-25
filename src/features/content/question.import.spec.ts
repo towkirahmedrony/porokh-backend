@@ -451,7 +451,10 @@ test('importer routes require authentication, an author role, and questions.mana
 
     assert.ok(line, `${path} must be registered`);
     assert.ok(line!.includes("rbacGuard(['admin', 'editor', 'teacher'])"), `${path} role guard`);
-    assert.ok(line!.includes('requirePermission(PERMISSIONS.QUESTIONS_MANAGE)'), `${path} permission`);
+    assert.ok(
+      line!.includes('requireStaffAccess(PERMISSIONS.QUESTIONS_MANAGE,'),
+      `${path} permission`
+    );
     assert.equal(line!.includes("'student'"), false, `${path} must never allow students`);
   }
 });

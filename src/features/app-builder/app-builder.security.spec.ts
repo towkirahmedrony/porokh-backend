@@ -82,6 +82,8 @@ const fakeSupabase = {
   },
   from: (table: string) =>
     ['user_roles', 'profiles', 'admin_auth_sessions'].includes(table) ? createRbacBuilder(table) : createAdminBuilder(table),
+  rpc: async (name: string) =>
+    name === 'staff_access_allows' ? { data: true, error: null } : { data: null, error: null },
 };
 
 const createAdminBuilder = (table: string) => {
