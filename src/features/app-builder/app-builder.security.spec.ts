@@ -405,7 +405,7 @@ test('home-grid writes accept image_url and targeting, and reject unsafe image U
       title: 'লিডারবোর্ড',
       title_en: 'Leaderboard',
       icon_name: 'trophy',
-      image_url: 'https://pbswsbfcmztmbcqnuqny.supabase.co/storage/v1/object/public/app-assets/home-grids/trophy.webp',
+      image_url: 'https://hugqmqjxkxpnvyqedtrx.supabase.co/storage/v1/object/public/app-assets/home-grids/trophy.webp',
       link: '/dashboard/leaderboard',
       type: 'link',
       color: '#16a34a',

@@ -112,7 +112,7 @@ Never log tokens, the service account or notification bodies.
 - Delivery: curl the internal route with the header and inspect
   `notification_push_log` and `notifications.push_error`.
 
-## Applied migrations (project pbswsbfcmztmbcqnuqny)
+## Applied migrations (project hugqmqjxkxpnvyqedtrx)
 
 | version | name |
 |---|---|
