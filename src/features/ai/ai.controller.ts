@@ -29,8 +29,9 @@ export const chatWithAI = catchAsync(async (req: Request, res: Response) => {
   const { message, sessionId, subjectId, lang } = req.body;
   const userId = (req as any).user.id;
   
-  if (!subjectId) {
-    return sendResponse(res, 400, false, 'Subject selection is required');
+  const trimmedMessage = typeof message === 'string' ? message.trim() : '';
+  if (!trimmedMessage) {
+    return sendResponse(res, 400, false, 'Message is required');
   }
 
   const result = await chatWithAiService(userId, sessionId, message, subjectId, lang);

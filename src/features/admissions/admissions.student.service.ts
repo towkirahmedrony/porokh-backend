@@ -115,34 +115,58 @@ const loadUnitPool = async (unitId: string): Promise<UnitPool> => {
   let links: AdmissionPaperQuestionLink[] = [];
 
   if (papers.length > 0) {
-    const { data, error } = await supabase
-      .from('exam_paper_questions')
-      .select('exam_id, question_id')
-      .in(
-        'exam_id',
-        papers.map((paper) => paper.id)
-      );
+    // A unit's links routinely exceed PostgREST's 1000-row response cap, and
+    // an unordered first slice silently zeroed every paper outside it (the
+    // unit screen advertised "0 questions" for papers full of questions).
+    // Page deterministically until a short page proves the read is complete.
+    const paperIds = papers.map((paper) => paper.id);
+    for (let start = 0; start < paperIds.length; start += 100) {
+      const chunk = paperIds.slice(start, start + 100);
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase
+          .from('exam_paper_questions')
+          .select('exam_id, question_id')
+          .in('exam_id', chunk)
+          .order('exam_id')
+          .order('question_id')
+          .range(from, from + 999);
 
-    if (error) throw new Error(error.message);
+        if (error) throw new Error(error.message);
 
-    links = data ?? [];
+        const rows = (data ?? []) as AdmissionPaperQuestionLink[];
+        links.push(...rows);
+        if (rows.length < 1000) break;
+      }
+    }
   }
 
   const questionIds = unique(links.map((link) => link.question_id));
   let questions: AdmissionQuestionRow[] = [];
 
   if (questionIds.length > 0) {
-    const { data, error } = await supabase
-      .from('questions')
-      .select('id, subject_id, chapter_id')
-      .in('id', questionIds)
-      .eq('is_active', true)
-      .eq('status', 'published')
-      .is('deleted_at', null);
+    // Same 1000-row cap as the links read above: a unit pool is larger than
+    // one response page, so chunk the ids and page each chunk to completion.
+    questions = [];
+    for (let start = 0; start < questionIds.length; start += 200) {
+      const chunk = questionIds.slice(start, start + 200);
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase
+          .from('questions')
+          .select('id, subject_id, chapter_id')
+          .in('id', chunk)
+          .eq('is_active', true)
+          .eq('status', 'published')
+          .is('deleted_at', null)
+          .order('id')
+          .range(from, from + 999);
 
-    if (error) throw new Error(error.message);
+        if (error) throw new Error(error.message);
 
-    questions = (data ?? []) as AdmissionQuestionRow[];
+        const rows = (data ?? []) as AdmissionQuestionRow[];
+        questions.push(...rows);
+        if (rows.length < 1000) break;
+      }
+    }
   }
 
   // The advertised count has to be the set a started exam can serve. Question

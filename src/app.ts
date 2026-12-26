@@ -49,6 +49,7 @@ import historyRoutes from './features/history/history.routes';
 import monetizationRoutes from './features/monetization/monetization.routes';
 import marketplaceRoutes from './features/monetization/marketplace.routes';
 import progressRoutes from './features/progress/progress.routes'; 
+import studentIntelligenceRoutes from './features/student-intelligence/studentIntelligence.routes';
 import aiRoutes from './features/ai/ai.routes'; 
 import growthRoutes from './features/growth/streak.routes'; 
 import referralRoutes from './features/referral/referral.routes';
@@ -155,6 +156,7 @@ app.use(
     '/api/v1/exams',
     '/api/v1/history',
     '/api/v1/progress',
+    '/api/v1/student-intelligence',
     '/api/v1/leaderboard',
     '/api/v1/groups',
     '/api/v1/battles',
@@ -225,6 +227,7 @@ app.use('/api/v1/monetization', monetizationRoutes);
 app.use('/api/v1/marketplace', marketplaceRoutes);
 app.use('/api/v1/history', historyRoutes); 
 app.use('/api/v1/progress', progressRoutes); 
+app.use('/api/v1/student-intelligence', studentIntelligenceRoutes); 
 app.use('/api/v1/ai', aiRoutes); 
 app.use('/api/v1/growth', growthRoutes); 
 app.use('/api/v1/referral', referralRoutes); 

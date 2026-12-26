@@ -1,12 +1,18 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { supabase } from '../../config/supabase';
-import { extractTextFromJson } from './ai.utils';
 import logger from '../../lib/utils/logger';
 import { parseLanguage } from '../../lib/utils/language';
+import { AgentTimeoutError, createGeminiAgentModel, runAgentTurn } from './ai.agent';
+import { defaultToolRegistry } from './ai.agent.tools';
 
 // Missing Utils implemented locally
 const isNonEmptyString = (text: any): text is string => typeof text === 'string' && text.trim().length > 0;
-const createHttpError = (message: string, statusCode: number) => new Error(`[HTTP ${statusCode}]: ${message}`);
+const createHttpError = (message: string, statusCode: number) => {
+  // The global error handler reads err.status/err.statusCode; a bare message string becomes a 500.
+  const error = new Error(message) as Error & { status: number };
+  error.status = statusCode;
+  return error;
+};
 const getEnvOrThrow = (key: string): string => {
   const value = process.env[key];
   if (!value) throw new Error(`Missing environment variable: ${key}`);
@@ -19,7 +25,9 @@ const MODEL = {
 } as const;
 
 const MAX_MESSAGE_LENGTH = 1200;
-const MAX_OUTPUT_TOKENS = 1200;
+// Mirrors the tool-layer MAX_ID cap. Ids are uuid or short text, so a longer
+// value is not authoritative and degrades to "none" instead of erroring.
+const MAX_CHAT_ID_LENGTH = 128;
 const DEFAULT_SYSTEM_PROMPT =
   'You are ParaSathi AI, a helpful Bengali study tutor for Bangladeshi students. Explain clearly, avoid hallucinations, and tell students to verify important information.';
 
@@ -67,107 +75,153 @@ export const getAiConfigService = async (): Promise<AiConfig> => {
   };
 };
 
+/**
+ * A subject only counts when the row exists: attaching an unknown subject id
+ * would fail the ai_chat_sessions.subject_id foreign key and lose the session.
+ */
+export const resolveChatSubject = (
+  subjectId: string | null,
+  row: { name_en?: string | null; name_bn?: string | null } | null,
+  language: 'en' | 'bn',
+): { subjectId: string | null; subjectName: string | null } => {
+  if (!subjectId || !row) return { subjectId: null, subjectName: null };
+  const subjectName =
+    language === 'en'
+      ? row.name_en || row.name_bn || 'Unknown Subject'
+      : row.name_bn || row.name_en || 'অজানা বিষয়';
+  return { subjectId, subjectName };
+};
+
 export const chatWithAiService = async (
   userId: string,
   sessionId: string | null,
   message: string,
-  subjectId: string,
+  subjectId?: string | null,
   requestedLanguage?: unknown,
 ) => {
-  const language = parseLanguage(requestedLanguage);
-  let context = '';
-  let subjectName = 'Unknown Subject';
-  
-  if (subjectId) {
-    const { data: subjectData } = await supabase
-      .from('subjects') 
-      .select('name_en, name_bn')   
-      .eq('id', subjectId)
-      .single();
-
-    if (subjectData) {
-      subjectName = language === 'en'
-        ? subjectData.name_en || subjectData.name_bn || 'Unknown Subject'
-        : subjectData.name_bn || subjectData.name_en || 'অজানা বিষয়';
-    }
+  const trimmedMessage = typeof message === 'string' ? message.trim() : '';
+  if (!trimmedMessage) throw createHttpError('Message is required', 400);
+  if (trimmedMessage.length > MAX_MESSAGE_LENGTH) {
+    throw createHttpError('Message must be at most ' + MAX_MESSAGE_LENGTH + ' characters', 400);
   }
+  // Bengali script in the message wins over an explicit 'en' hint; otherwise the requested/default language applies.
+  const language = /[\u0980-\u09FF]/.test(trimmedMessage) ? 'bn' : parseLanguage(requestedLanguage);
+  const safeSubjectId =
+    typeof subjectId === 'string' &&
+    subjectId.trim().length > 0 &&
+    subjectId.trim().length <= MAX_CHAT_ID_LENGTH
+      ? subjectId.trim()
+      : null;
+  let subjectData: { name_en?: string | null; name_bn?: string | null } | null = null;
+  if (safeSubjectId !== null) {
+    const { data } = await supabase
+      .from('subjects')
+      .select('name_en, name_bn')
+      .eq('id', safeSubjectId)
+      .single();
+    subjectData = data ?? null;
+  }
+  const subject = resolveChatSubject(safeSubjectId, subjectData, language);
+  const hasSubject = subject.subjectId !== null;
+  const subjectName = subject.subjectName;
 
   const config = await getAiConfigService();
 
-  const chatModel = getGeminiClient().getGenerativeModel({
-    model: MODEL.chat,
-    generationConfig: {
-      temperature: config.temperature || 0.7
+  // Session ownership: a sessionId only counts when it belongs to this user. Otherwise start fresh
+  // (never read or write another student's session).
+  let activeSessionId: string | null = null;
+  let history: { role: 'user' | 'assistant'; content: string }[] = [];
+  const safeSessionId =
+    typeof sessionId === 'string' &&
+    sessionId.trim().length > 0 &&
+    sessionId.trim().length <= MAX_CHAT_ID_LENGTH
+      ? sessionId.trim()
+      : null;
+  if (safeSessionId) {
+    const { data: owned } = await supabase
+      .from('ai_chat_sessions')
+      .select('id')
+      .eq('id', safeSessionId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (owned) {
+      activeSessionId = owned.id;
+      const { data: rows, error: histError } = await supabase
+        .from('ai_chat_messages')
+        .select('role, content')
+        .eq('session_id', activeSessionId)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .limit(10);
+      if (histError) logger.error('Error loading AI chat history:', histError);
+      history = [...(rows ?? [])]
+        .reverse()
+        .filter((r) => r.role === 'user' || r.role === 'assistant')
+        .map((r) => ({ role: r.role as 'user' | 'assistant', content: String(r.content ?? '') }));
     }
-  });
-
-  const finalPrompt = `
-System Instruction:
-${config.system_prompt}
-You must not mention any IDs to the user. Talk naturally.
-
-Subject: ${subjectName}
-
-Database Context:
-${context || 'No database context available.'}
-
-Student Question:
-${message}
-
-Answer clearly with explanation.
-Respond only in ${language === 'en' ? 'English' : 'Bangla (বাংলা)'}.
-`;
+  }
 
   try {
-    const chatResult = await chatModel.generateContent(finalPrompt);
-    const aiReply = chatResult.response.text();
-    const usage = chatResult.response.usageMetadata;
+    const model = createGeminiAgentModel(getGeminiClient(), {
+      model: MODEL.chat,
+      temperature: config.temperature || 0.7,
+    });
+    const result = await runAgentTurn({
+      model,
+      executeTool: defaultToolRegistry.execute,
+      userId,
+      history,
+      message: trimmedMessage,
+      language,
+      baseSystemPrompt: config.system_prompt,
+      subjectHint: subject.subjectName ? 'The currently selected subject is ' + subject.subjectName : null,
+    });
+    if (!result.reply.trim()) throw new Error('Empty AI reply');
 
-    let activeSessionId = sessionId;
-
+    const usage = result.usageMetadata;
     if (!activeSessionId) {
-      const { data: newSession } = await supabase
+      const { data: newSession, error: sessError } = await supabase
         .from('ai_chat_sessions')
         .insert({
           user_id: userId,
-          session_title: message.substring(0, 30)
+          session_title: trimmedMessage.substring(0, 30),
+          ...(subject.subjectId ? { subject_id: subject.subjectId } : {}),
         })
         .select('id')
         .single();
-
+      if (sessError) logger.error('Error creating AI chat session:', sessError);
       if (newSession) activeSessionId = newSession.id;
+    } else if (subject.subjectId) {
+      await supabase.from('ai_chat_sessions')
+        .update({ subject_id: subject.subjectId, last_active_at: new Date().toISOString() })
+        .eq('id', activeSessionId)
+        .eq('user_id', userId);
     }
 
     if (activeSessionId) {
       await supabase.from('ai_chat_messages').insert([
+        { session_id: activeSessionId, content: trimmedMessage, role: 'user' },
         {
           session_id: activeSessionId,
-          content: message,
-          role: 'user'
-        },
-        {
-          session_id: activeSessionId,
-          content: aiReply,
+          content: result.reply,
           role: 'assistant',
           prompt_tokens: usage?.promptTokenCount || 0,
-          completion_tokens: usage?.candidatesTokenCount || 0
-        }
+          completion_tokens: usage?.candidatesTokenCount || 0,
+        },
       ]);
     }
 
-    return {
-      reply: aiReply,
-      sessionId: activeSessionId
-    };
+    return { reply: result.reply, sessionId: activeSessionId };
   } catch (err: unknown) {
     const error = err as Error;
-    logger.error(`CRITICAL AI ERROR: ${error.message}`);
+    if (error instanceof AgentTimeoutError) logger.warn('AI agent turn timed out');
+    else logger.error('CRITICAL AI ERROR: ' + error.message);
 
     return {
       reply: language === 'en'
         ? 'Sorry, AI is unable to answer right now. Please try again later.'
         : 'দুঃখিত, এই মুহূর্তে AI উত্তর দিতে পারছে না। পরে আবার চেষ্টা করুন।',
-      sessionId: sessionId
+      sessionId: activeSessionId,
     };
   }
 };
