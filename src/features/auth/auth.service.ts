@@ -139,17 +139,19 @@ export const authService = {
   /**
    * Creates an account with email + password only. Profile details are
    * collected later in onboarding, after the email is verified.
+   *
+   * The user is created unconfirmed through the Admin API so Supabase does not
+   * send its own link email: verification uses the backend's 6-digit code.
    */
   async registerWithEmail(email: string, password: string, referredByCode?: string | null) {
-    const { data, error } = await supabaseAuth.auth.signUp({
+    const { data, error } = await supabaseAdmin.auth.admin.createUser({
       email,
       password,
-      options: {
-        data: referredByCode ? { referred_by_code: referredByCode } : {},
-      },
+      email_confirm: false,
+      user_metadata: referredByCode ? { referred_by_code: referredByCode } : {},
     });
 
-    return { data, error };
+    return { data: { user: data?.user ?? null, session: null }, error };
   },
 
   /**

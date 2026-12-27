@@ -147,6 +147,36 @@ const fakeSupabaseAdmin = {
   from: (table: string) => createBuilder(table),
   auth: {
     admin: {
+      createUser: async (payload: Row) => {
+        calls.signUp.push({
+          email: payload.email,
+          password: payload.password,
+          options: { data: payload.user_metadata ?? {} },
+        });
+
+        if (payload.email === 'existing@example.com') {
+          return {
+            data: { user: null },
+            error: { message: 'A user with this email address has already been registered' },
+          };
+        }
+
+        return {
+          data: {
+            user: {
+              id: 'new-1',
+              email: payload.email,
+              email_confirmed_at: null,
+              identities: [{ id: 'identity-1' }],
+            },
+          },
+          error: null,
+        };
+      },
+      getUserById: async (id: string) => ({
+        data: { user: { id, email: 'new@example.com', email_confirmed_at: null } },
+        error: null,
+      }),
       signOut: async (token: string) => {
         calls.signOut.push(token);
         return { data: null, error: null };

@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { STAFF_ROLES, authService } from './auth.service';
+import { requestEmailCode } from './emailOtp.service';
 import { recordLoginActivity, clientIpFromRequest, userAgentFromRequest } from '../enterprise/staffActivity.service';
 import speakeasy from 'speakeasy';
 import QRCode from 'qrcode';
@@ -41,7 +42,11 @@ const MAX_PASSWORD_LENGTH = 72;
 const readRegisterError = (message: string): { status: number; code: string } => {
   const normalized = message.toLowerCase();
 
-  if (normalized.includes('already registered') || normalized.includes('already exists')) {
+  if (
+    normalized.includes('already registered') ||
+    normalized.includes('already been registered') ||
+    normalized.includes('already exists')
+  ) {
     return { status: 409, code: 'EMAIL_ALREADY_REGISTERED' };
   }
   if (normalized.includes('password')) {
@@ -179,20 +184,21 @@ export const authController = {
         });
       }
 
-      const session = data.session;
+      // Send the 6-digit verification code right away. A delivery failure is
+      // not fatal: the app's verify screen can request the code again.
+      try {
+        await requestEmailCode(email, 'signup_verify');
+      } catch {
+        // already logged inside the service
+      }
+
+      // The account is created unconfirmed and without a session: the user
+      // verifies the emailed code, which then returns a real session.
       return res.status(201).json({
         success: true,
         user: { id: data.user?.id ?? null, email: data.user?.email ?? email },
-        requires_email_verification: !session,
-        session: session
-          ? {
-              access_token: session.access_token,
-              refresh_token: session.refresh_token,
-              expires_at: session.expires_at,
-              expires_in: session.expires_in,
-              token_type: session.token_type,
-            }
-          : null,
+        requires_email_verification: true,
+        session: null,
       });
     } catch {
       return res.status(503).json({
