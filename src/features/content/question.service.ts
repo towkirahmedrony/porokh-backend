@@ -13,6 +13,7 @@ import {
   type PreparationCategoryAssignment,
 } from './question.preparation.service';
 import { summarizeQuestionTracks } from './question.level';
+import { republishPapersForQuestions } from './r2.publisher';
 
 export interface QuestionBankFilters {
   subject_id?: string;
@@ -375,12 +376,16 @@ export const updateQuestion = async (
   }
 
   const [updated] = await attachPreparationCategories([data as { id: unknown }]);
+  // Any paper containing this question must be re-published, or the static
+  // cache keeps serving the old wording. Best-effort by design.
+  await republishPapersForQuestions([id]);
   return updated;
 };
 
 export const deleteQuestion = async (id: string) => {
   const { error } = await supabase.from('questions').update({ is_active: false, status: 'deleted' }).eq('id', id);
   if (error) throw new Error(error.message);
+  await republishPapersForQuestions([id]);
   return true;
 };
 
@@ -742,6 +747,7 @@ export const getFilteredQuestions = async (filters: QuestionBankFilters, page: n
 export const hardDeleteQuestion = async (id: string) => {
   const { error } = await supabase.from('questions').delete().eq('id', id);
   if (error) throw new Error(error.message);
+  await republishPapersForQuestions([id]);
   return true;
 };
 

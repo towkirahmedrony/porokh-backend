@@ -16,6 +16,10 @@ import { requireStaffAccess } from '../../middlewares/staffAccessGuard';
 import { PERMISSIONS, STAFF_ROLES } from '../../middlewares/authorization';
 import catchAsync from '../../lib/utils/catchAsync';
 import sendResponse from '../../lib/utils/response';
+import {
+  publishPaperToContentCache,
+  syncContentCache,
+} from './r2.publisher';
 
 const router = Router();
 
@@ -91,5 +95,40 @@ router.get('/ai-review-queue', rbacGuard(['admin', 'moderator']), requireStaffAc
 router.post('/ai-review-queue/:id/review', rbacGuard(['admin', 'moderator']), requireStaffAccess(PERMISSIONS.QUESTIONS_REVIEW, 'write'), contentController.reviewQuestion);
 
 router.post('/search-index/sync', rbacGuard([...STAFF_ROLES]), requireStaffAccess(PERMISSIONS.QUESTIONS_MANAGE, 'write'), contentController.syncSearchIndex);
+
+// Static content cache (R2 through the `porokh-content` Worker).
+//
+// Publishing is automatic on every publish/edit/delete, so this route exists for
+// two cases only: the one-time backfill of the papers published before the
+// cache existed, and a manual repair after the Worker was unreachable. It is
+// idempotent — `syncContentCache` republishes what is eligible and prunes the
+// rest, and a single `exam_id` limits it to one paper.
+router.post(
+  '/static-cache/sync',
+  rbacGuard([...STAFF_ROLES]),
+  requireStaffAccess(PERMISSIONS.EXAMS_MANAGE, 'write'),
+  catchAsync(async (req: Request, res: Response) => {
+    const examId = typeof req.body?.exam_id === 'string' ? req.body.exam_id.trim() : '';
+
+    if (examId) {
+      const outcome = await publishPaperToContentCache(examId);
+      sendResponse(res, {
+        statusCode: 200,
+        success: true,
+        message: 'Static content publish attempted',
+        data: outcome,
+      });
+      return;
+    }
+
+    const report = await syncContentCache();
+    sendResponse(res, {
+      statusCode: 200,
+      success: true,
+      message: report.enabled ? 'Static content cache synced' : 'Static content cache disabled',
+      data: report,
+    });
+  })
+);
 
 export default router;

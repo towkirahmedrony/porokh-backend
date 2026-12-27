@@ -5,6 +5,7 @@ import { ExamUserService } from './exams.user.service';
 import { ExamAttemptError, ExamAttemptService } from './exam.attempt.service';
 import { measureSubmissionPhaseSync } from './examSubmissionPerformance';
 import { ExamPracticeService } from './exam.practice.service';
+import { submitOfflineAttempt } from './exam.offline.service';
 import { recordStudyActivity } from '../growth/streak.service';
 import { awardGroupXpToActiveGroups } from '../groups/groups.xp';
 import logger from '../../lib/utils/logger';
@@ -311,7 +312,24 @@ export const createGroupBattle = catchAsync(async (req: Request, res: Response) 
   sendResponse(res, {
     statusCode: 201,
     success: true,
-    message: 'ব্যাটল এক্সাম সফলভাবে তৈরি হয়েছে',
+    message: 'ব্যাটল এক্সাম সফলভাবে তৈরি হয়েছে',
+    data: result,
+  });
+});
+
+/**
+ * Offline download submissions: the device generated the attempt id, so this
+ * endpoint is idempotent per attempt. It records history, progress and wrong
+ * answers, and never awards XP or touches the leaderboard.
+ */
+export const submitOfflineAttemptHandler = catchAsync(async (req: Request, res: Response) => {
+  const userId = getAuthUserId(req);
+  const result = await submitOfflineAttempt(userId, req.body ?? {});
+
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: result.duplicate ? 'Offline attempt already recorded' : 'Offline attempt recorded',
     data: result,
   });
 });

@@ -3,6 +3,10 @@ import { supabase } from '../../config/supabase';
 import { createUserSupabaseClient } from '../../config/userSupabase';
 import { cache } from '../../lib/cache/cache';
 import logger from '../../lib/utils/logger';
+import {
+  publishPaperToContentCache,
+  removePaperFromContentCache,
+} from '../content/r2.publisher';
 import { AutoFetchDTO, PunishUserDTO } from './exams.types';
 import { ATTEMPT_STATUS, MINUTE_MS } from './exam.timing';
 import {
@@ -964,6 +968,9 @@ export class ExamAdminService {
     if (error) throw new Error(error.message);
     if (data?.length) await auditExamAction(adminId, 'exam.deleted', id);
     await invalidateAdmissionUnitCache(data?.[0]?.admission_unit_id);
+    // The public copy has to go with the row, otherwise the deleted paper
+    // stays downloadable from the static cache.
+    await removePaperFromContentCache(id);
     return data;
   }
 
@@ -1012,6 +1019,9 @@ export class ExamAdminService {
     if (error) throw new Error(error.message);
     await auditExamAction(adminId, nextPublished ? 'exam.published' : 'exam.unpublished', id);
     await invalidateAdmissionUnitCache(data.admission_unit_id);
+    // Best-effort: the publisher itself removes the file when the paper is no
+    // longer eligible, so this one call covers both directions.
+    await publishPaperToContentCache(id);
     return data;
   }
 
@@ -1508,6 +1518,10 @@ export class ExamAdminService {
       invalidateAdmissionUnitCache(existing.admission_unit_id),
       invalidateAdmissionUnitCache(nextAdmissionUnitId),
     ]);
+
+    // Re-publish (or remove) the public copy so an edit — title, questions,
+    // marks, premium flag, exam window — is never served stale.
+    await publishPaperToContentCache(id);
 
     return {
       ...updated,

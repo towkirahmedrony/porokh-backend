@@ -16,6 +16,7 @@ import {
   startWrongPractice,
   startMistakePractice,
   answerPracticeQuestion,
+  submitOfflineAttemptHandler,
 } from './exams.user.controller';
 import { requireAuth } from '../../middlewares/requireAuth';
 import { rateLimit } from '../../middlewares/rateLimit';
@@ -77,6 +78,10 @@ router.post(
   submissionPerformanceMiddleware,
   submitExam
 );
+
+// Offline download: the attempt id is generated on the device, so a retry
+// after a lost response is idempotent. No XP, no leaderboard.
+router.post('/offline-attempts', requireAuth, submissionLimit, submitOfflineAttemptHandler);
 
 router.post('/group-battle', requireAuth, submissionLimit, createGroupBattle);
 
