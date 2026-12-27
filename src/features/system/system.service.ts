@@ -1,6 +1,8 @@
 import { supabase } from '../../config/supabase';
 import { supabaseAdmin } from '../../config/supabaseAdmin';
+import { publicWebUrl } from '../../config/publicWeb';
 import { cache } from '../../lib/cache/cache';
+import { publicApkUrl } from '../releases/releases.constants';
 import {
   UPDATE_POLICY_KEY,
   parseUpdatePolicy,
@@ -11,6 +13,27 @@ import {
 const PUBLIC_CONTENT_TTL_SECONDS = 600;
 
 const invalidatePublicContent = (): Promise<void> => cache.invalidateDomain('public-content');
+
+/**
+ * The canonical Storage object is the only APK the app may download. A policy
+ * saved before that object existed still carries the retired Vercel path; it is
+ * replaced on read so no device is sent to a page that cannot serve an APK.
+ */
+const RETIRED_APK_HOST = /^(?:https?:\/\/)?(?:www\.)?porokhbd\.vercel\.app(?:\/|$)/i;
+
+const withCanonicalApkDownloadUrl = (policy: UpdatePolicy): UpdatePolicy => {
+  const canonical = publicApkUrl();
+  if (!canonical) return policy;
+  if (policy.apk_download_url === '' || RETIRED_APK_HOST.test(policy.apk_download_url)) {
+    return { ...policy, apk_download_url: canonical };
+  }
+  return policy;
+};
+
+const normalizeUpdatePolicyRow = (row: any): any =>
+  row?.key === UPDATE_POLICY_KEY
+    ? { ...row, value: withCanonicalApkDownloadUrl(parseUpdatePolicy(row.value)) }
+    : row;
 
 // ==========================================
 // Home Grids (Dynamic Homepage Builder)
@@ -73,7 +96,7 @@ export const getGlobalConfigs = async () =>
       .select(PUBLIC_SYSTEM_CONFIG_COLUMNS)
       .in('key', [...PUBLIC_SYSTEM_CONFIG_KEYS]);
     if (error) throw error;
-    return data ?? [];
+    return (data ?? []).map(normalizeUpdatePolicyRow);
   });
 
 export const getAppConfigByKey = async (key: string) => {
@@ -89,7 +112,7 @@ export const getAppConfigByKey = async (key: string) => {
       .eq('key', key)
       .maybeSingle();
     if (error) throw error;
-    return data ?? null;
+    return data ? normalizeUpdatePolicyRow(data) : null;
   });
 };
 
@@ -109,14 +132,13 @@ export const getUpdatePolicy = async (): Promise<UpdatePolicy> => {
 
   // A missing row is the normal state before any admin has saved a policy.
   if (error && error.code !== 'PGRST116') throw error;
-  return parseUpdatePolicy(data?.value);
+  return withCanonicalApkDownloadUrl(parseUpdatePolicy(data?.value));
 };
 
 /**
  * Where the public build identities are published. Both documents are already
  * public and are exactly what the clients read, so nothing secret is involved.
  */
-const PRODUCTION_WEB_URL = 'https://porokhbd.vercel.app';
 const OTA_POINTER_URL =
   'https://raw.githubusercontent.com/towkirahmedrony/porokh-ota/main/channels/production-android.json';
 
@@ -162,7 +184,7 @@ const str = (value: unknown): string | null =>
  * A failed fetch returns null and never blocks an admin write.
  */
 export const getReleasedNativeVersion = async (): Promise<string | null> => {
-  const raw = await fetchJson(`${PRODUCTION_WEB_URL}/version.json`).catch(() => null);
+  const raw = await fetchJson(`${publicWebUrl()}/version.json`).catch(() => null);
   const version = str((raw as Record<string, unknown> | null)?.version);
   return version && /^\d+\.\d+\.\d+$/.test(version) ? version : null;
 };
@@ -205,7 +227,7 @@ export const getVersionStatus = async (): Promise<VersionStatus> => {
   const policy = await getUpdatePolicy();
 
   const [webRaw, otaRaw, apkDownload] = await Promise.all([
-    fetchJson(`${PRODUCTION_WEB_URL}/version.json`).catch(() => null),
+    fetchJson(`${publicWebUrl()}/version.json`).catch(() => null),
     fetchJson(OTA_POINTER_URL).catch(() => null),
     policy.apk_download_url
       ? probeApkDownload(policy.apk_download_url)

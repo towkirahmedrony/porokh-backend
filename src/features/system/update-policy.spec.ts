@@ -13,7 +13,7 @@ import {
 const base = {
   enforce_apk_update: true,
   min_native_version: '1.2.0',
-  apk_download_url: 'https://porokhbd.vercel.app/porokh.apk',
+  apk_download_url: 'https://example.supabase.co/storage/v1/object/public/porokh-apk/releases/latest/Porokh.apk',
 };
 
 test('defaults enforce nothing', () => {
@@ -65,6 +65,17 @@ test('a non-https APK download URL is rejected', () => {
   assert.throws(
     () => validateUpdatePolicy({ ...base, apk_download_url: 'http://x.test/a.apk' }),
     /https URL/
+  );
+});
+
+test('the retired Vercel APK path is rejected', () => {
+  assert.throws(
+    () =>
+      validateUpdatePolicy({
+        ...base,
+        apk_download_url: 'https://porokhbd.vercel.app/downloads/porokh.apk',
+      }),
+    /retired Vercel host/
   );
 });
 

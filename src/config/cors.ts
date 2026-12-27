@@ -1,4 +1,5 @@
 import type { CorsOptions } from 'cors';
+import { DEFAULT_PUBLIC_WEB_URL } from './publicWeb';
 
 /**
  * Capacitor's Android WebView loads the bundled app from these origins. They
@@ -7,6 +8,13 @@ import type { CorsOptions } from 'cors';
  * preflight even though the same browser build works.
  */
 export const CAPACITOR_ORIGINS = ['https://localhost', 'capacitor://localhost'] as const;
+
+/**
+ * The production student website (Cloudflare Pages). It is the origin every
+ * link shared from the Android app points at, so its browser calls must pass
+ * preflight too.
+ */
+export const PRODUCTION_WEB_ORIGINS = [DEFAULT_PUBLIC_WEB_URL] as const;
 
 /**
  * Deployed browser origins come from the two Firebase Hosting projects in the
@@ -87,6 +95,7 @@ export const buildAllowedOrigins = ({
 }: AllowedOriginOptions = {}): string[] => {
   const origins = [
     ...CAPACITOR_ORIGINS,
+    ...PRODUCTION_WEB_ORIGINS,
     ...FIREBASE_HOSTING_ORIGINS,
     ...ADMIN_PANEL_ORIGINS,
     ...MARKETING_ORIGINS,

@@ -84,6 +84,13 @@ const otaVersionOrEmpty = text(160).refine(
   'Expected a release version like 1.2.3 or 1.2.3-ota.<channel>.r000001.nv1.2.0.db2'
 );
 
+/**
+ * The retired Vercel deployment returned the SPA HTML for this path rather than
+ * an APK. A policy that still points there would send every device to a page it
+ * cannot install from, so it is rejected on write.
+ */
+const RETIRED_APK_HOST = /^(?:https?:\/\/)?(?:www\.)?porokhbd\.vercel\.app(?:\/|$)/i;
+
 const httpsUrlOrEmpty = text(500).refine((value) => {
   if (value === '') return true;
   try {
@@ -91,7 +98,10 @@ const httpsUrlOrEmpty = text(500).refine((value) => {
   } catch {
     return false;
   }
-}, 'Expected an https URL, or an empty string');
+}, 'Expected an https URL, or an empty string').refine(
+  (value) => value === '' || !RETIRED_APK_HOST.test(value),
+  'Use the published release URL instead of the retired Vercel host'
+);
 
 export const updatePolicySchema = z
   .object({

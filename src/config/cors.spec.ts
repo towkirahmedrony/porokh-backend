@@ -38,6 +38,11 @@ test('admin panel origin on Cloudflare Pages is allowed in production', () => {
   assert.ok(origins.includes('https://porokh-admin.pages.dev'));
 });
 
+test('the production student website is allowed in production', () => {
+  const origins = buildAllowedOrigins({ clientUrl: '', nodeEnv: 'production' });
+  assert.ok(origins.includes('https://porokh.pages.dev'));
+});
+
 test('client demo deployment origins are allowed in production', () => {
   const origins = buildAllowedOrigins({ clientUrl: '', nodeEnv: 'production' });
   for (const origin of ['https://parapoth.vercel.app', 'https://parapoth-porokhbd.vercel.app']) {
@@ -91,6 +96,7 @@ test('all three reported production origins pass the middleware', async () => {
   for (const origin of [
     'https://localhost',
     'capacitor://localhost',
+    'https://porokh.pages.dev',
     'https://parapothexam.web.app',
   ]) {
     const result = await resolveOrigin(options, origin);

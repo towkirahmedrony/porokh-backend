@@ -7,7 +7,7 @@ import {
   readZipEntryNames,
   sanitizeApkFileName,
 } from './releases.validation';
-import { APK_MAX_BYTES } from './releases.constants';
+import { APK_MAX_BYTES, publicApkUrl } from './releases.constants';
 
 /**
  * Unit tests for the upload validator.
@@ -192,4 +192,15 @@ test('strips path separators from the display filename', () => {
     version_code: '1',
     filename: '../Porokh.apk',
   }).originalFilename, 'Porokh.apk');
+});
+
+test('the public APK URL is the canonical Supabase Storage object', () => {
+  assert.equal(
+    publicApkUrl('https://example.supabase.co/'),
+    'https://example.supabase.co/storage/v1/object/public/porokh-apk/releases/latest/Porokh.apk'
+  );
+});
+
+test('the public APK URL is empty when no project URL is configured', () => {
+  assert.equal(publicApkUrl(''), '');
 });
