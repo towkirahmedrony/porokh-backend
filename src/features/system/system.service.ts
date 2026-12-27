@@ -30,9 +30,26 @@ const withCanonicalApkDownloadUrl = (policy: UpdatePolicy): UpdatePolicy => {
   return policy;
 };
 
+const parseUpdatePolicyWithCanonicalUrl = (raw: unknown): UpdatePolicy => {
+  const canonical = publicApkUrl();
+  const input =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? { ...(raw as Record<string, unknown>) }
+      : raw;
+
+  if (canonical && input && typeof input === 'object' && !Array.isArray(input)) {
+    const stored = (input as Record<string, unknown>).apk_download_url;
+    if (typeof stored !== 'string' || stored === '' || RETIRED_APK_HOST.test(stored)) {
+      (input as Record<string, unknown>).apk_download_url = canonical;
+    }
+  }
+
+  return withCanonicalApkDownloadUrl(parseUpdatePolicy(input));
+};
+
 const normalizeUpdatePolicyRow = (row: any): any =>
   row?.key === UPDATE_POLICY_KEY
-    ? { ...row, value: withCanonicalApkDownloadUrl(parseUpdatePolicy(row.value)) }
+    ? { ...row, value: parseUpdatePolicyWithCanonicalUrl(row.value) }
     : row;
 
 // ==========================================
@@ -132,7 +149,7 @@ export const getUpdatePolicy = async (): Promise<UpdatePolicy> => {
 
   // A missing row is the normal state before any admin has saved a policy.
   if (error && error.code !== 'PGRST116') throw error;
-  return withCanonicalApkDownloadUrl(parseUpdatePolicy(data?.value));
+  return parseUpdatePolicyWithCanonicalUrl(data?.value);
 };
 
 /**
