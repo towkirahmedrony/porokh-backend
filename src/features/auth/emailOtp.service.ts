@@ -28,6 +28,16 @@ export class EmailOtpError extends Error {
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/**
+ * Codes live in the existing auth_otps table (phone_number carries the email)
+ * so no extra table is needed in production.
+ */
+const otpPurpose = (purpose: EmailOtpPurpose): string =>
+  purpose === 'signup_verify' ? 'email_signup_verify' : 'email_password_reset';
+
+/** In-process wrong-attempt counter; the code is burned after the limit. */
+const failedAttempts = new Map<string, { count: number; expiresAt: number }>();
+
 export const normalizeEmail = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
   const email = value.trim().toLowerCase();
@@ -171,11 +181,12 @@ export const requestEmailCode = async (
 
   // Cooldown + hourly cap per email and purpose.
   const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const dbPurpose = otpPurpose(purpose);
   const { data: recentRows, error: recentError } = await supabaseAdmin
-    .from('email_otp_codes')
+    .from('auth_otps')
     .select('created_at')
-    .eq('email', email)
-    .eq('purpose', purpose)
+    .eq('phone_number', email)
+    .eq('purpose', dbPurpose)
     .gte('created_at', hourAgo)
     .order('created_at', { ascending: false });
   if (recentError) throw new Error('Unable to read verification state');
@@ -206,18 +217,20 @@ export const requestEmailCode = async (
 
   // Only the newest code may be used.
   await supabaseAdmin
-    .from('email_otp_codes')
-    .update({ consumed_at: new Date().toISOString() })
-    .eq('email', email)
-    .eq('purpose', purpose)
-    .is('consumed_at', null);
+    .from('auth_otps')
+    .update({ is_used: true })
+    .eq('phone_number', email)
+    .eq('purpose', dbPurpose)
+    .eq('is_used', false);
 
-  const { error: insertError } = await supabaseAdmin.from('email_otp_codes').insert({
-    email,
-    purpose,
-    code_hash: hashCode(email, purpose, code),
+  const { error: insertError } = await supabaseAdmin.from('auth_otps').insert({
+    phone_number: email,
+    purpose: dbPurpose,
+    otp_code: hashCode(email, purpose, code),
     expires_at: expiresAt,
+    is_used: false,
   });
+  failedAttempts.delete(`${dbPurpose}:${email}`);
   if (insertError) throw new Error('Unable to store verification code');
 
   const link = await createFallbackLink(email, purpose);
@@ -279,38 +292,42 @@ export const verifyEmailCode = async (
   if (!email) throw new EmailOtpError(400, 'VALIDATION_FAILED', 'Enter a valid email address');
   if (!/^\d{6}$/.test(code)) throw new EmailOtpError(400, 'INVALID_CODE', 'Enter the 6-digit code');
 
+  const dbPurpose = otpPurpose(purpose);
+  const attemptKey = `${dbPurpose}:${email}`;
   const { data: row, error } = await supabaseAdmin
-    .from('email_otp_codes')
-    .select('id, code_hash, expires_at, attempts')
-    .eq('email', email)
-    .eq('purpose', purpose)
-    .is('consumed_at', null)
+    .from('auth_otps')
+    .select('id, otp_code, expires_at')
+    .eq('phone_number', email)
+    .eq('purpose', dbPurpose)
+    .eq('is_used', false)
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle();
   if (error) throw new Error('Unable to read verification code');
 
   if (!row) throw new EmailOtpError(400, 'INVALID_CODE', 'Invalid or expired code');
-  if (new Date((row as any).expires_at).getTime() <= Date.now()) {
+  const expiresAtMs = new Date((row as any).expires_at).getTime();
+  if (expiresAtMs <= Date.now()) {
     throw new EmailOtpError(410, 'EXPIRED', 'This code has expired. Request a new one.');
   }
-  const attempts = Number((row as any).attempts ?? 0);
-  if (attempts >= EMAIL_OTP_MAX_ATTEMPTS) {
+  const attempts = failedAttempts.get(attemptKey);
+  if (attempts && attempts.expiresAt > Date.now() && attempts.count >= EMAIL_OTP_MAX_ATTEMPTS) {
     throw new EmailOtpError(429, 'TOO_MANY_ATTEMPTS', 'Too many attempts. Request a new code.');
   }
 
-  if (!safeEquals(hashCode(email, purpose, code), String((row as any).code_hash))) {
-    await supabaseAdmin
-      .from('email_otp_codes')
-      .update({ attempts: attempts + 1 })
-      .eq('id', (row as any).id);
+  if (!safeEquals(hashCode(email, purpose, code), String((row as any).otp_code))) {
+    const nextCount = (attempts && attempts.expiresAt > Date.now() ? attempts.count : 0) + 1;
+    if (nextCount >= EMAIL_OTP_MAX_ATTEMPTS) {
+      failedAttempts.delete(attemptKey);
+      await supabaseAdmin.from('auth_otps').update({ is_used: true }).eq('id', (row as any).id);
+      throw new EmailOtpError(429, 'TOO_MANY_ATTEMPTS', 'Too many attempts. Request a new code.');
+    }
+    failedAttempts.set(attemptKey, { count: nextCount, expiresAt: expiresAtMs });
     throw new EmailOtpError(400, 'INVALID_CODE', 'Invalid or expired code');
   }
 
-  await supabaseAdmin
-    .from('email_otp_codes')
-    .update({ consumed_at: new Date().toISOString() })
-    .eq('id', (row as any).id);
+  failedAttempts.delete(attemptKey);
+  await supabaseAdmin.from('auth_otps').update({ is_used: true }).eq('id', (row as any).id);
 
   const profile = await findProfileByEmail(email);
   if (!profile) throw new EmailOtpError(404, 'ACCOUNT_NOT_FOUND', 'No account found for this email');
