@@ -21,6 +21,8 @@ import type { NotificationPriority } from './notifications.types';
  * contract: a message naming a missing channel is silently dropped on Android 8+.
  */
 export const ANDROID_CHANNEL_IDS = {
+  /** High-importance channel created for heads-up; the app's manifest default. */
+  alerts: 'porokh_alerts_v2',
   exam: 'exam',
   security: 'security',
   general: 'general',
@@ -34,7 +36,10 @@ export const androidChannelForType = (type: string): AndroidChannelId => {
   if (type === 'exam') return ANDROID_CHANNEL_IDS.exam;
   if (type === 'security') return ANDROID_CHANNEL_IDS.security;
   if (type === 'social') return ANDROID_CHANNEL_IDS.social;
-  return ANDROID_CHANNEL_IDS.general;
+  // Everything that used to fall on `general` — which Android created at
+  // IMPORTANCE_DEFAULT and will not raise — now goes to the heads-up channel.
+  // exam/security/social keep their ids because installed builds already have them.
+  return ANDROID_CHANNEL_IDS.alerts;
 };
 
 /** Delivery window for a push; a stale reminder must not arrive a week late. */
@@ -163,7 +168,9 @@ export const buildFcmPushPayload = (
       },
       data,
       android: {
-        priority: highPriority ? 'high' : 'normal',
+        // Heads-up needs both a high-importance channel and high message
+        // priority; the channel alone is not enough on every OEM build.
+        priority: 'high',
         ttl,
         collapseKey,
         notification: {

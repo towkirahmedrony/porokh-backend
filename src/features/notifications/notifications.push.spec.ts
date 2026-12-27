@@ -23,12 +23,12 @@ test('android payload carries a system notification so a closed app still shows 
   assert.equal(payload.notification?.title, 'পরীক্ষা শুরু');
   assert.equal(payload.notification?.body, '১০ মিনিট বাকি');
   assert.equal(payload.android?.notification?.channelId, ANDROID_CHANNEL_IDS.exam);
-  assert.equal(payload.android?.priority, 'normal');
+  assert.equal(payload.android?.priority, 'high');
   assert.equal(payload.data?.action_link, '/exam/live');
   assert.equal(payload.data?.notification_id, copy.notificationId);
 });
 
-test('high priority selects the urgent android channel', () => {
+test('every android push is sent high priority so it can raise a heads-up', () => {
   const payload = buildFcmPushPayload(
     { ...copy, priority: 'high' },
     { platform: 'android', language: 'en' }
@@ -42,9 +42,12 @@ test('high priority selects the urgent android channel', () => {
 test('the android channel follows the notification type, not the priority', () => {
   assert.equal(androidChannelForType('security'), 'security');
   assert.equal(androidChannelForType('social'), 'social');
-  assert.equal(androidChannelForType('billing'), 'general');
-  assert.equal(androidChannelForType('streak'), 'general');
-  assert.equal(androidChannelForType('unknown'), 'general');
+  // general/social were created at IMPORTANCE_DEFAULT and Android never raises
+  // an existing channel, so these types need the new high-importance channel.
+  assert.equal(androidChannelForType('billing'), ANDROID_CHANNEL_IDS.alerts);
+  assert.equal(androidChannelForType('streak'), ANDROID_CHANNEL_IDS.alerts);
+  assert.equal(androidChannelForType('unknown'), ANDROID_CHANNEL_IDS.alerts);
+  assert.equal(ANDROID_CHANNEL_IDS.alerts, 'porokh_alerts_v2');
 });
 
 test('ttl is clamped to the remaining lifetime and never below a minute', () => {
