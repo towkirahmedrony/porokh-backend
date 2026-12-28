@@ -98,8 +98,8 @@ export const emailOtpController = {
   /** POST /auth/password/reset */
   async resetPassword(req: Request, res: Response) {
     try {
-      await resetPasswordWithToken(req.body?.reset_token, req.body?.password);
-      return res.status(200).json({ success: true });
+      const session = await resetPasswordWithToken(req.body?.reset_token, req.body?.password);
+      return res.status(200).json({ success: true, session });
     } catch (error) {
       return sendError(res, error);
     }

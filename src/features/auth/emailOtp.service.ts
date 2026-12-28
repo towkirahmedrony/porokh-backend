@@ -3,6 +3,7 @@ import { createHmac, timingSafeEqual } from 'crypto';
 import { supabaseAdmin } from '../../config/supabaseAdmin';
 import { supabaseAuth } from '../../config/supabaseAuth';
 import { publicWebUrl } from '../../config/publicWeb';
+import { authService } from './auth.service';
 
 export const EMAIL_OTP_TTL_SECONDS = 10 * 60;
 export const EMAIL_OTP_RESEND_SECONDS = 60;
@@ -193,10 +194,18 @@ export const verifyEmailCode = async (
   };
 };
 
+export type PasswordResetSession = {
+  access_token: string;
+  refresh_token: string;
+  expires_at?: number;
+  expires_in?: number;
+  token_type?: string;
+};
+
 export const resetPasswordWithToken = async (
   rawToken: unknown,
   rawPassword: unknown
-): Promise<void> => {
+): Promise<PasswordResetSession> => {
   const token = typeof rawToken === 'string' ? rawToken.trim() : '';
   const password = typeof rawPassword === 'string' ? rawPassword : '';
   if (!token) throw new EmailOtpError(400, 'INVALID_RESET_TOKEN', 'Invalid reset session');
@@ -204,8 +213,8 @@ export const resetPasswordWithToken = async (
     throw new EmailOtpError(400, 'WEAK_PASSWORD', 'Password must be 8-72 characters');
   }
 
-  const { userId } = verifyResetToken(token);
-  const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, { password });
+  const { userId, email } = verifyResetToken(token);
+  const { data: updated, error } = await supabaseAdmin.auth.admin.updateUserById(userId, { password });
   if (error) {
     const message = error.message?.toLowerCase() ?? '';
     if (message.includes('password')) {
@@ -213,4 +222,24 @@ export const resetPasswordWithToken = async (
     }
     throw new Error('Unable to reset password');
   }
+
+  if (!updated?.user?.id || updated.user.id !== userId) {
+    throw new Error('Password reset account mismatch');
+  }
+
+  // The reset token was issued only after Supabase verified the recovery OTP,
+  // so this server-side session belongs to the account whose password changed.
+  // It is returned only after the password update succeeded.
+  const session = await authService.mintSessionForEmail(email);
+  if (!session?.access_token || !session.refresh_token) {
+    throw new EmailOtpError(503, 'SESSION_UNAVAILABLE', 'Unable to establish a session');
+  }
+
+  return {
+    access_token: session.access_token,
+    refresh_token: session.refresh_token,
+    expires_at: session.expires_at,
+    expires_in: session.expires_in,
+    token_type: session.token_type,
+  };
 };
