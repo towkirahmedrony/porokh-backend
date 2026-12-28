@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import logger from '../../lib/utils/logger';
 import { supabase } from '../../config/supabase';
+import { isCommercialEnabled, FREE_ACCESS_STATE, buildUnlimitedQuota } from '../../config/commercial';
 import { notifyQuotaExhausted } from '../notifications/notifications.service';
 import {
   measureSubmissionPhase,
@@ -160,11 +161,37 @@ const loadExamPaper = async (examId: string) => {
  * ever taken from the request.
  */
 export const loadUserAccess = async (userId: string): Promise<AnyObject> => {
+  // Free platform: no premium gate anywhere. The entitlement is recomputed on
+  // every request so a future re-enable only needs the env switch.
+  if (!isCommercialEnabled()) return FREE_ACCESS_STATE as unknown as AnyObject;
+
   const { data, error } = await supabase.rpc('get_user_access', { p_user_id: userId });
 
   if (error) throw new Error(error.message);
 
   return (data && typeof data === 'object' ? data : {}) as AnyObject;
+};
+
+/**
+ * Totals an exam start against the daily quota. On the free platform the quota
+ * is not enforced and the result reports unlimited access, so the calling flow
+ * keeps its existing shape.
+ */
+export const consumeQuota = async (
+  userId: string,
+  feature: string,
+  referenceId: string
+): Promise<{ allowed: boolean; limit?: number | null; used?: number; reset_at?: string | null }> => {
+  if (!isCommercialEnabled()) return buildUnlimitedQuota();
+
+  const { data, error } = await supabase.rpc('consume_quota', {
+    p_user_id: userId,
+    p_feature: feature,
+    p_reference_id: referenceId,
+  });
+
+  if (error) throw new Error(error.message);
+  return (data ?? {}) as { allowed: boolean };
 };
 
 const assertPremiumContentAccess = (exam: AnyObject, access: AnyObject): void => {
@@ -390,13 +417,8 @@ export class ExamAttemptService {
       // question set is read while that call is in flight.
       const preload = preloadQuestions(existing);
 
-      const { data: quota, error: quotaError } = await supabase.rpc('consume_quota', {
-        p_user_id: userId,
-        p_feature: 'exam_start',
-        p_reference_id: existing.id
-      });
+      const quota = await consumeQuota(userId, 'exam_start', existing.id);
 
-      if (quotaError) throw new Error(quotaError.message);
       if (!quota.allowed) {
         void notifyQuotaExhausted(userId, 'exam_start');
         throw new ExamAttemptError(
@@ -459,13 +481,8 @@ export class ExamAttemptService {
     });
 
     // 1. Authoritative Quota Consumption
-    const { data: quota, error: quotaError } = await supabase.rpc('consume_quota', {
-      p_user_id: userId,
-      p_feature: 'exam_start',
-      p_reference_id: attemptId
-    });
+    const quota = await consumeQuota(userId, 'exam_start', attemptId);
 
-    if (quotaError) throw new Error(quotaError.message);
     if (!quota.allowed) {
       void notifyQuotaExhausted(userId, 'exam_start');
       throw new ExamAttemptError(

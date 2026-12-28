@@ -4,6 +4,8 @@ import { supabaseAuth } from '../../config/supabaseAuth';
 import { createUserSupabaseClient } from '../../config/userSupabase';
 import { Profile } from './auth.types';
 import crypto from 'crypto';
+import jwt from 'jsonwebtoken';
+import speakeasy from 'speakeasy';
 
 /** Roles that may use the administrator login flow (kept for compatibility). */
 export const ADMIN_ROLES = ['admin', 'super_admin'] as const;
@@ -13,6 +15,9 @@ export const STAFF_ROLES = ['super_admin', 'admin', 'moderator', 'editor', 'teac
 
 /** A pending 2FA login challenge is single-use and expires after 5 minutes. */
 export const LOGIN_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+
+/** TOTP validity period in seconds (RFC 6238 default). */
+export const TOTP_PERIOD_SECONDS = 30;
 
 const withoutSensitiveSettings = (profile: Record<string, any> | null): Profile => {
   if (!profile) return profile as unknown as Profile;
@@ -221,24 +226,84 @@ export const authService = {
    * Consumes a 2FA challenge, returning its owner only if it is unexpired and
    * unused. The row is deleted so a challenge can never be replayed.
    */
-  async consumeLoginChallenge(token: string): Promise<string | null> {
+  /**
+   * Consumes a 2FA challenge. The DELETE ... RETURNING is a single statement,
+   * so two concurrent verifications cannot both claim the same challenge.
+   */
+  async consumeLoginChallenge(token: any): Promise<string | null> {
     if (!token) return null;
 
     const cutoff = new Date(Date.now() - LOGIN_CHALLENGE_TTL_MS).toISOString();
 
     const { data, error } = await supabaseAdmin
       .from('admin_sessions')
-      .select('id, admin_id')
+      .delete()
       .eq('device_id', token)
       .eq('is_2fa_verified', false)
       .gte('last_active', cutoff)
-      .maybeSingle();
+      .select('admin_id');
 
-    if (error || !data?.admin_id) return null;
+    if (error || !Array.isArray(data) || data.length === 0) return null;
 
-    await supabaseAdmin.from('admin_sessions').delete().eq('id', data.id);
+    const row = data[0] as { admin_id?: string };
+    return row?.admin_id ?? null;
+  },
 
-    return data.admin_id;
+  /**
+   * Verifies a TOTP code for userId and atomically burns its 30-second time
+   * step so the same code can never be replayed. Any lookup failure fails
+   * closed.
+   */
+  async verifyAdminTotp(userId: any, secret: any, token: any): Promise<boolean> {
+    if (!userId || !secret || !token) return false;
+
+    const delta = speakeasy.totp.verifyDelta({
+      secret,
+      encoding: 'base32',
+      token,
+      window: 1,
+    }) as { delta?: number } | null;
+
+    if (!delta || typeof delta.delta !== 'number') return false;
+
+    const step = Math.floor(Date.now() / 1000 / TOTP_PERIOD_SECONDS) + delta.delta;
+
+    const { data, error } = await supabaseAdmin.rpc('consume_admin_totp_step', {
+      p_user_id: userId,
+      p_step: step,
+    });
+
+    if (error) {
+      console.error('[auth] TOTP replay ledger unavailable');
+      return false;
+    }
+
+    return data === true;
+  },
+
+  /**
+   * Records that the current Supabase session of an administrator has passed
+   * the second factor. Only the service role can write this ledger row; it is
+   * the proof rbacGuard requires for 2FA-enabled staff accounts.
+   */
+  async recordVerifiedAdminSession(userId: any, accessToken: any): Promise<boolean> {
+    if (!userId || !accessToken) return false;
+
+    const claims = jwt.decode(String(accessToken)) as { session_id?: unknown } | null;
+    const sessionId = claims && typeof claims.session_id === 'string' ? claims.session_id : null;
+    if (!sessionId) return false;
+
+    const { error } = await supabaseAdmin.rpc('record_admin_2fa_session', {
+      p_user_id: userId,
+      p_auth_session_id: sessionId,
+    });
+
+    if (error) {
+      console.error('[auth] Could not record the verified admin session');
+      return false;
+    }
+
+    return true;
   },
 
   /**

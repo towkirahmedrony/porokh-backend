@@ -178,8 +178,10 @@ const withTimeout = async <T>(operation: PromiseLike<T>, timeoutMs: number): Pro
     return await Promise.race([
       operation,
       new Promise<never>((_, reject) => {
+        // The timer is always cleared in `finally`; it must stay ref'd so a
+        // caller with nothing else pending still observes the timeout instead
+        // of the event loop draining with the promise unresolved.
         timer = setTimeout(() => reject(new TimeoutError()), timeoutMs);
-        timer.unref?.();
       }),
     ]);
   } finally {

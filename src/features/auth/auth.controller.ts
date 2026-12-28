@@ -117,6 +117,11 @@ export const authController = {
       const userId = (req as any).user?.id;
       const email = (req as any).user?.email || 'admin@parapoth.com';
       if (!userId) return res.status(401).json({ error: 'Unauthorized user' });
+
+      const currentProfile = await authService.getProfile(userId);
+      if (currentProfile?.is_2fa_enabled === true) {
+        return res.status(409).json({ error: '2FA is already enabled. Disable it before enrolling a new device.' });
+      }
       
       const secret = speakeasy.generateSecret({ name: `ParaPoth Admin (${email})` });
       if (!secret.otpauth_url) throw new Error("Failed to generate OTP Auth URL");
@@ -127,6 +132,38 @@ export const authController = {
       return res.status(200).json({ qrCode: qrCodeImage, setupKey: secret.base32, message: "Scan this QR code in Google Authenticator" });
     } catch (error: any) {
       return res.status(500).json({ error: error.message });
+    }
+  },
+
+  /**
+   * Completes TOTP enrollment for the authenticated staff account. The secret
+   * came from /auth/2fa/setup; a valid code is required before the account
+   * flips to is_2fa_enabled, and the enrolling session is marked verified so
+   * the admin is not signed out by their own enrollment.
+   */
+  async enable2FA(req: Request, res: Response) {
+    try {
+      const userId = (req as any).user?.id;
+      const totp = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+      if (!userId) return res.status(401).json({ error: 'Unauthorized user' });
+      if (!/^\d{6}$/.test(totp)) return res.status(400).json({ error: 'Enter the 6-digit code' });
+
+      const secret = await authService.get2FASecret(userId);
+      if (!secret) return res.status(400).json({ error: 'Start 2FA setup first.' });
+
+      const valid = await authService.verifyAdminTotp(userId, secret, totp);
+      if (!valid) return res.status(401).json({ error: 'Invalid 2FA code.' });
+
+      await authService.enable2FA(userId);
+
+      const accessToken = (req as any).accessToken as string | undefined;
+      if (accessToken) {
+        await authService.recordVerifiedAdminSession(userId, accessToken);
+      }
+
+      return res.status(200).json({ success: true, is_2fa_enabled: true });
+    } catch {
+      return res.status(500).json({ error: 'Unable to enable 2FA' });
     }
   },
 
@@ -300,6 +337,16 @@ export const authController = {
         });
       }
 
+      // A 2FA-enabled account reaching this branch proved the second factor
+      // earlier on this trusted device; record that proof for this session.
+      if (adminProfile?.is_2fa_enabled === true) {
+        const recorded = await authService.recordVerifiedAdminSession(userId, auth.session.access_token);
+        if (!recorded) {
+          await authService.revokeSession(auth.session.access_token);
+          return res.status(503).json({ error: 'Unable to establish an authenticated session.' });
+        }
+      }
+
       await logStaffLogin(req, { userId, email, role, success: true, reason: 'success' });
 
       return res.status(200).json({
@@ -345,7 +392,7 @@ export const authController = {
       const secret = await authService.get2FASecret(userId);
       if (!secret) return res.status(400).json({ error: '2FA not configured for this account.' });
 
-      const isValid = speakeasy.totp.verify({ secret, encoding: 'base32', token: totp, window: 1 });
+      const isValid = await authService.verifyAdminTotp(userId, secret, totp);
       if (!isValid) {
         await logStaffLogin(req, { userId, role, success: false, reason: '2fa_failed' });
         return res.status(401).json({ error: 'Invalid 2FA code.' });
@@ -355,6 +402,13 @@ export const authController = {
       const session = await authService.mintSessionForEmail(profile?.email ?? null);
 
       if (!session) {
+        return res.status(503).json({ error: 'Unable to establish an authenticated session.' });
+      }
+
+      // The minted session only becomes usable for staff routes once this
+      // server-side proof of the second factor exists; rbacGuard checks it.
+      const recorded = await authService.recordVerifiedAdminSession(userId, session.access_token);
+      if (!recorded) {
         return res.status(503).json({ error: 'Unable to establish an authenticated session.' });
       }
 

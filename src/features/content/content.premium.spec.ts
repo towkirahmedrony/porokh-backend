@@ -1,3 +1,8 @@
+// These tests cover the dormant commercial modules (Premium / quota / grants).
+// The platform ships with those gates disabled; enabling the switch here keeps
+// the dormant code covered without changing the free-platform default.
+process.env.COMMERCIAL_ENABLED = 'true';
+
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';

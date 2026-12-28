@@ -4,6 +4,7 @@ import { SearchInputError, normalizeSearchTerm } from '../../lib/utils/search';
 import { recordAdminAudit } from '../../lib/utils/adminAudit';
 
 import { notifyPremiumGranted } from '../notifications/notifications.service';
+import { isCommercialEnabled } from '../../config/commercial';
 /**
  * Validation / state error for the access feature. `status` drives the HTTP
  * code and `code` is forwarded to the client when it is on the exposed list
@@ -302,7 +303,9 @@ export const createGrant = async (payload: any, adminId: string) => {
     expires_at: expiresAt,
   });
 
-  if (scope === 'user' && userId) {
+  // Free platform: premium-grant notifications are a commercial message and
+  // must not be sent while the platform is free.
+  if (isCommercialEnabled() && scope === 'user' && userId) {
     void notifyPremiumGranted(String(userId), grantType as 'premium' | 'unlimited_quota');
   }
 

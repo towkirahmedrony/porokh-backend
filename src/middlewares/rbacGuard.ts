@@ -101,26 +101,69 @@ export const rbacGuard = (allowedRoles: string[]) => {
         if (!req.authSessionId || !req.accessToken) {
           return sendResponse(res, { statusCode: 401, success: false, message: 'Unauthorized: Session unavailable' });
         }
+
+        // The second factor is a server-side decision. An account with 2FA
+        // enabled may only use a staff session the backend proved with a TOTP
+        // (or a trusted-device login); a password-granted Supabase session on
+        // its own is not enough.
+        const { data: securityProfile, error: securityError } = await supabase
+          .from('profiles').select('is_2fa_enabled').eq('id', userId).maybeSingle();
+        if (securityError) {
+          console.error('[RBAC Guard] 2FA state unavailable');
+          return sendResponse(res, { statusCode: 503, success: false, message: 'Authorization unavailable' });
+        }
+        const twoFactorRequired = securityProfile?.is_2fa_enabled === true;
+
         const sessions = (supabase as any).from('admin_auth_sessions');
-        let { data: appSession, error: sessionError } = await sessions
-          .select('id,user_id,revoked_at').eq('auth_session_id', req.authSessionId).maybeSingle();
-        if (sessionError) {
+        // two_factor_verified_at arrives with the 2FA enforcement migration.
+        // Until it is applied the session is still read (so non-2FA accounts
+        // keep working) but a 2FA-enabled account is denied: fail closed.
+        const readSessionRow = async (): Promise<{ row: any; verifiedAt: string | null; error: any }> => {
+          const withColumn = await sessions
+            .select('id,user_id,revoked_at,two_factor_verified_at')
+            .eq('auth_session_id', req.authSessionId)
+            .maybeSingle();
+          if (withColumn.error && (withColumn.error.code === '42703' || withColumn.error.code === 'PGRST204')) {
+            const legacy = await sessions
+              .select('id,user_id,revoked_at')
+              .eq('auth_session_id', req.authSessionId)
+              .maybeSingle();
+            return { row: legacy.data, verifiedAt: null, error: legacy.error };
+          }
+          return {
+            row: withColumn.data,
+            verifiedAt: (withColumn.data as any)?.two_factor_verified_at ?? null,
+            error: withColumn.error,
+          };
+        };
+
+        let current = await readSessionRow();
+        if (current.error) {
           console.error('[RBAC Guard] Session verification unavailable');
           return sendResponse(res, { statusCode: 503, success: false, message: 'Authorization unavailable' });
         }
-        if (!appSession) {
+
+        if (!current.row) {
+          if (twoFactorRequired) {
+            return sendResponse(res, { statusCode: 401, success: false, message: 'Two-factor verification required' });
+          }
+          // Staff without 2FA keep the password-only policy. The RPC records
+          // the session and itself refuses when the account requires 2FA.
           const { error: registerError } = await createUserSupabaseClient(req.accessToken).rpc('register_admin_auth_session');
           if (registerError) {
             console.error('[RBAC Guard] Session registration failed');
             return sendResponse(res, { statusCode: 503, success: false, message: 'Authorization unavailable' });
           }
-          const result = await sessions.select('id,user_id,revoked_at')
-            .eq('auth_session_id', req.authSessionId).maybeSingle();
-          appSession = result.data;
-          sessionError = result.error;
+          current = await readSessionRow();
         }
-        if (sessionError || !appSession || appSession.user_id !== userId || appSession.revoked_at) {
+
+        const appSession = current.row;
+        if (current.error || !appSession || appSession.user_id !== userId || appSession.revoked_at) {
           return sendResponse(res, { statusCode: 401, success: false, message: 'Unauthorized: Session revoked or invalid' });
+        }
+
+        if (twoFactorRequired && !current.verifiedAt) {
+          return sendResponse(res, { statusCode: 401, success: false, message: 'Two-factor verification required' });
         }
       }
 

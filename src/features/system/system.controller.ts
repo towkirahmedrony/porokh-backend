@@ -214,7 +214,11 @@ export const toggleEmergencyFlag = catchAsync(async (req: Request, res: Response
   const { data: adminProfile } = await supabase.from('profiles').select('email').eq('id', req.user!.id).single();
   const adminEmail = adminProfile?.email || (req as any).user?.email || process.env.SMTP_EMAIL;
   let isAuthorized = false;
-  const adminTotpSecret = process.env.ADMIN_TOTP_SECRET || "JBSWY3DPEHPK3PXP"; 
+  const adminTotpSecret = String(process.env.ADMIN_TOTP_SECRET ?? '').trim();
+  if (!adminTotpSecret) {
+    // No secret means no emergency action can be authorised: fail closed.
+    return res.status(503).json({ success: false, message: 'Emergency authorization is not configured' });
+  }
   const isTotpValid = speakeasy.totp.verify({ secret: adminTotpSecret, encoding: 'base32', token: authCode, window: 1 });
   if (isTotpValid) {
     isAuthorized = true;

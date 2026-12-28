@@ -10,6 +10,7 @@ import {
 } from './question.preparation.service';
 import { buildIdMatchClause, joinOrClauses, normalizeSearchTerm } from '../../lib/utils/search';
 import { cache } from '../../lib/cache/cache';
+import { isCommercialEnabled, FREE_ACCESS_STATE } from '../../config/commercial';
 
 /** Shared curriculum reference data; changes only through the admin panel. */
 const CURRICULUM_TTL_SECONDS = 300;
@@ -26,12 +27,17 @@ const writeContentAudit = async (actorId: string, action: string, targetId: stri
 };
 
 export const getUserAccess = async (userId: string) => {
+  // Free platform: every learner has full access; the stored entitlements are
+  // left untouched and only the resolved state changes.
+  if (!isCommercialEnabled()) return FREE_ACCESS_STATE;
   const { data, error } = await supabase.rpc('get_user_access', { p_user_id: userId });
   if (error) throw new Error(error.message);
   return data;
 };
 
 export const applyLocking = (items: any[], hasPremium: boolean) => {
+  // Free platform: premium content is never locked.
+  if (!isCommercialEnabled()) return items.map(item => ({ ...item, is_locked: false }));
   return items.map(item => ({
     ...item,
     is_locked: item.is_premium && !hasPremium
@@ -168,7 +174,10 @@ export const buildCurriculumTree = async (userId?: string): Promise<CurriculumNo
     }
   }
 
-  const withLock = (node: any) => ({ ...node, is_locked: node.is_premium === true && !hasPremium });
+  const withLock = (node: any) => ({
+    ...node,
+    is_locked: isCommercialEnabled() ? node.is_premium === true && !hasPremium : false,
+  });
 
   const topicsByChapter = topics.reduce((acc: Record<string, any[]>, topic: any) => {
     if (!topic.chapter_id) return acc;

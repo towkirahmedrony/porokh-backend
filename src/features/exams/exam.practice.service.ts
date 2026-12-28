@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { supabase } from '../../config/supabase';
+import { isCommercialEnabled } from '../../config/commercial';
 import { notifyQuotaExhausted } from '../notifications/notifications.service';
 import {
   ATTEMPT_KIND,
@@ -181,6 +182,9 @@ const consumePracticeQuota = async (
   feature: string,
   attemptId: string
 ): Promise<void> => {
+  // Free platform: practice is not metered.
+  if (!isCommercialEnabled()) return;
+
   const { data, error } = await supabase.rpc('consume_quota', {
     p_user_id: userId,
     p_feature: feature,

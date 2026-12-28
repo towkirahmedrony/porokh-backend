@@ -46,6 +46,16 @@ export const removeTrustedDevice = catchAsync(async (req: Request, res: Response
 export const toggle2FA = catchAsync(async (req: Request, res: Response) => {
   const adminId = (req as any).user.id;
   const { is_enabled } = req.body;
+  if (is_enabled === true) {
+    // Enabling 2FA requires a verified TOTP code (see POST /auth/2fa/enable);
+    // a bare flag can never switch the second factor on.
+    return sendResponse(res, {
+      statusCode: 400,
+      success: false,
+      message: "Verify a code at /auth/2fa/enable to enable 2FA",
+      data: null,
+    });
+  }
   const data = await AdminProfileService.toggle2FA(adminId, is_enabled);
   sendResponse(res, { statusCode: 200, success: true, message: '2FA settings updated', data });
 });

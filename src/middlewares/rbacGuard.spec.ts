@@ -19,12 +19,16 @@ const state: {
   roleReads: number;
   profileReads: number;
   roleError: Row | null;
+  adminSessions: Row[];
+  rpcCalls: Row[];
 } = {
   roles: [],
   profiles: [],
   roleReads: 0,
   profileReads: 0,
   roleError: null,
+  adminSessions: [],
+  rpcCalls: [],
 };
 
 const createBuilder = (table: string) => {
@@ -49,7 +53,10 @@ const createBuilder = (table: string) => {
     }
 
     if (table === 'admin_auth_sessions') {
-      return { data: null, error: null };
+      const row = state.adminSessions.find((item) =>
+        Object.entries(filters).every(([column, value]) => String(item[column]) === String(value))
+      );
+      return { data: row ?? null, error: null };
     }
 
     return { data: null, error: null };
@@ -74,7 +81,20 @@ const createBuilder = (table: string) => {
 
 const fakeSupabase = {
   from: (table: string) => createBuilder(table),
-  rpc: async () => ({ data: null, error: null }),
+  rpc: async (name: string, args: Row) => {
+    state.rpcCalls.push({ name, args });
+    if (name === 'register_admin_auth_session') {
+      state.adminSessions.push({
+        id: 'sess-1',
+        user_id: 'user-1',
+        auth_session_id: 'auth-session-1',
+        revoked_at: null,
+        two_factor_verified_at: null,
+      });
+      return { data: 'sess-1', error: null };
+    }
+    return { data: null, error: null };
+  },
 };
 
 const nodeRequire = createRequire(__filename);
@@ -130,6 +150,8 @@ beforeEach(() => {
   state.roleReads = 0;
   state.profileReads = 0;
   state.roleError = null;
+  state.adminSessions = [];
+  state.rpcCalls = [];
   state.roles = [{ user_id: 'user-1', role: 'teacher', is_active: true }];
   state.profiles = [{ id: 'user-1', account_status: 'active' }];
 });
@@ -239,4 +261,87 @@ test('a request without a user is unauthorized', async () => {
 
   assert.equal(nextCalled, false);
   assert.equal(res.statusCode, 401);
+});
+
+
+// ---- F-01 regressions: the second factor is a server-side gate -------------
+
+const adminRequest = (extra: Row = {}) => ({
+  user: { id: 'user-1' },
+  userRole: 'admin',
+  authAccount: { accountStatus: 'active', sessionsRevokedAt: null },
+  authSessionId: 'auth-session-1',
+  accessToken: 'token-1',
+  ...extra,
+});
+
+test('a 2FA-enabled admin with a password-only session is refused and never self-registers', async () => {
+  state.roles = [{ user_id: 'user-1', role: 'admin', is_active: true }];
+  state.profiles = [{ id: 'user-1', account_status: 'active', is_2fa_enabled: true }];
+
+  const { nextCalled, res } = await run(rbacGuard(['admin']), adminRequest());
+
+  assert.equal(nextCalled, false);
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.body.message, 'Two-factor verification required');
+  assert.equal(
+    state.rpcCalls.filter((call) => call.name === 'register_admin_auth_session').length,
+    0,
+    'a 2FA-enabled account must never be auto-registered'
+  );
+});
+
+test('a 2FA-enabled admin session without two_factor_verified_at is refused', async () => {
+  state.roles = [{ user_id: 'user-1', role: 'admin', is_active: true }];
+  state.profiles = [{ id: 'user-1', account_status: 'active', is_2fa_enabled: true }];
+  state.adminSessions = [{
+    id: 'sess-1',
+    user_id: 'user-1',
+    auth_session_id: 'auth-session-1',
+    revoked_at: null,
+    two_factor_verified_at: null,
+  }];
+
+  const { nextCalled, res } = await run(rbacGuard(['admin']), adminRequest());
+
+  assert.equal(nextCalled, false);
+  assert.equal(res.statusCode, 401);
+});
+
+test('a 2FA-enabled admin with a verified session is allowed', async () => {
+  state.roles = [{ user_id: 'user-1', role: 'admin', is_active: true }];
+  state.profiles = [{ id: 'user-1', account_status: 'active', is_2fa_enabled: true }];
+  state.adminSessions = [{
+    id: 'sess-1',
+    user_id: 'user-1',
+    auth_session_id: 'auth-session-1',
+    revoked_at: null,
+    two_factor_verified_at: new Date().toISOString(),
+  }];
+
+  const { nextCalled, res } = await run(rbacGuard(['admin']), adminRequest());
+
+  assert.equal(nextCalled, true, JSON.stringify(res.body));
+});
+
+test('staff without 2FA keep the password-only policy', async () => {
+  state.roles = [{ user_id: 'user-1', role: 'admin', is_active: true }];
+  state.profiles = [{ id: 'user-1', account_status: 'active', is_2fa_enabled: false }];
+
+  const { nextCalled } = await run(rbacGuard(['admin']), adminRequest());
+
+  assert.equal(nextCalled, true);
+  assert.equal(
+    state.rpcCalls.filter((call) => call.name === 'register_admin_auth_session').length,
+    1
+  );
+});
+
+test('a student is never allowed on an admin route', async () => {
+  state.roles = [{ user_id: 'user-1', role: 'student', is_active: true }];
+
+  const { nextCalled, res } = await run(rbacGuard(['admin', 'super_admin']), adminRequest());
+
+  assert.equal(nextCalled, false);
+  assert.equal(res.statusCode, 403);
 });

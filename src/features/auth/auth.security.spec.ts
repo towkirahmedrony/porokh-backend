@@ -2,6 +2,7 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import speakeasy from 'speakeasy';
+import { clearAccountStateCache } from '../../middlewares/accountStateCache';
 
 /**
  * Regression coverage for H-05: mock administrator authentication.
@@ -22,7 +23,17 @@ const db = {
   profileQueryError: false,
 };
 
+const jwtToken = (payload: Row) =>
+  [
+    Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
+    Buffer.from(JSON.stringify(payload)).toString('base64url'),
+    'sig',
+  ].join('.');
+
+let totpSteps: Record<string, number> = {};
+
 const calls = {
+  rpc: [] as Row[],
   signIn: [] as Row[],
   signUp: [] as Row[],
   signOut: [] as string[],
@@ -77,10 +88,11 @@ const createBuilder = (table: string) => {
     }
 
     if (deleted) {
+      const matched = rows.filter((row) => matches(row, filters));
       const remaining = rows.filter((row) => !matches(row, filters));
       rows.length = 0;
       rows.push(...remaining);
-      return { data: [], error: null };
+      return { data: mode === 'single' ? matched[0] ?? null : matched, error: null };
     }
 
     const matched = rows.filter((row) => matches(row, filters));
@@ -145,6 +157,25 @@ const fakeSupabase = {
 
 const fakeSupabaseAdmin = {
   from: (table: string) => createBuilder(table),
+  rpc: async (name: string, args: Row) => {
+    calls.rpc.push({ name, args });
+
+    if (name === 'consume_admin_totp_step') {
+      const key = String(args?.p_user_id);
+      const step = Number(args?.p_step);
+      if (totpSteps[key] !== undefined && totpSteps[key] >= step) {
+        return { data: false, error: null };
+      }
+      totpSteps[key] = step;
+      return { data: true, error: null };
+    }
+
+    if (name === 'record_admin_2fa_session') {
+      return { data: 'admin-auth-session-1', error: null };
+    }
+
+    return { data: null, error: null };
+  },
   auth: {
     admin: {
       createUser: async (payload: Row) => {
@@ -251,7 +282,7 @@ const fakeSupabaseAuth = {
       return {
         data: {
           session: {
-            access_token: 'real-access-token-2',
+            access_token: jwtToken({ session_id: 'session-2fa', sub: 'admin-2fa' }),
             refresh_token: 'real-refresh-token-2',
             expires_at: Math.floor(Date.now() / 1000) + 3600,
           },
@@ -319,6 +350,9 @@ const login = async (body: Row) =>
 
 beforeEach(() => {
   seq = 0;
+  // The account-state cache is process-wide by design (5s TTL), so a previous
+  // test's cached "active" answer must not leak into the next test's user.
+  clearAccountStateCache();
   db.profiles = [
     {
       id: 'admin-1',
@@ -356,11 +390,13 @@ beforeEach(() => {
   db.admin_sessions = [];
   db.user_devices = [];
   db.profileQueryError = false;
+  calls.rpc = [];
   calls.signIn = [];
   calls.signUp = [];
   calls.signOut = [];
   calls.generateLink = [];
   calls.verifyOtp = [];
+  totpSteps = {};
 });
 
 test('H-05: a user id alone can never authenticate', async () => {
@@ -545,8 +581,12 @@ test('H-05: a valid TOTP code mints a genuine session and consumes the challenge
   });
 
   assert.equal(res.statusCode, 200);
-  assert.equal(res.body.token, 'real-access-token-2');
+  assert.equal(res.body.token, jwtToken({ session_id: 'session-2fa', sub: 'admin-2fa' }));
   assert.equal(res.body.role, 'admin');
+  assert.ok(
+    calls.rpc.some((call) => call.name === 'record_admin_2fa_session'),
+    'the verified session must be recorded for rbacGuard'
+  );
   assert.equal(calls.generateLink.length, 1);
   assert.equal(calls.generateLink[0].email, 'secure-admin@example.com');
   assert.equal(db.admin_sessions.length, 0);
@@ -635,4 +675,92 @@ test('H-05: privileged exam admin operations remain admin-gated', async () => {
 
   assert.equal(typeof ExamAdminService.togglePublish, 'function');
   assert.equal(typeof authService.authenticateWithPassword, 'function');
+});
+
+
+test('2FA: a forged twoFactorVerified flag in the login body cannot skip the second factor', async () => {
+  const res = await login({
+    email: 'secure-admin@example.com',
+    password: 'correct-password',
+    twoFactorVerified: true,
+    two_factor_verified: true,
+    role: 'admin',
+  });
+
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(res.body.status, 'require_2fa');
+  assert.equal(res.body.token, undefined);
+  assert.equal(res.body.refresh_token, undefined);
+});
+
+test('2FA: a replayed TOTP code is rejected after its step was consumed', async () => {
+  const loginRes = await login({ email: 'secure-admin@example.com', password: 'correct-password' });
+  const totp = speakeasy.totp({ secret: active2faSecret, encoding: 'base32' });
+
+  const first = await invoke(authController.verify2FA, {
+    body: { challenge: loginRes.body.challenge, token: totp },
+    headers: {},
+    socket: {},
+  });
+  assert.equal(first.statusCode, 200, JSON.stringify(first.body));
+
+  // Same account, new challenge, same TOTP code inside its 30s window.
+  const secondLogin = await login({ email: 'secure-admin@example.com', password: 'correct-password' });
+  const replay = await invoke(authController.verify2FA, {
+    body: { challenge: secondLogin.body.challenge, token: totp },
+    headers: {},
+    socket: {},
+  });
+  assert.equal(replay.statusCode, 401);
+  assert.equal(replay.body.token, undefined);
+});
+
+test('2FA: the challenge is consumed atomically (delete ... returning)', async () => {
+  const loginRes = await login({ email: 'secure-admin@example.com', password: 'correct-password' });
+  const totp = speakeasy.totp({ secret: active2faSecret, encoding: 'base32' });
+
+  const [a, b] = await Promise.all([
+    invoke(authController.verify2FA, { body: { challenge: loginRes.body.challenge, token: totp }, headers: {}, socket: {} }),
+    invoke(authController.verify2FA, { body: { challenge: loginRes.body.challenge, token: totp }, headers: {}, socket: {} }),
+  ]);
+
+  const successes = [a, b].filter((r) => r.statusCode === 200);
+  assert.equal(successes.length, 1);
+  assert.equal(db.admin_sessions.length, 0);
+});
+
+test('2FA: enrollment requires a valid code before is_2fa_enabled flips', async () => {
+  const req = (body: Row) => ({
+    user: { id: 'admin-1' },
+    accessToken: 'real-access-token',
+    body,
+    headers: {},
+    socket: {},
+  });
+
+  // /auth/2fa/setup has stored a secret; the account is not enabled yet.
+  db.profiles.find((p) => p.id === 'admin-1')!.settings = { two_factor_secret: active2faSecret };
+
+  const bad = await invoke(authController.enable2FA, req({ token: '000000' }));
+  assert.equal(bad.statusCode, 401);
+  assert.equal(db.profiles.find((p) => p.id === 'admin-1')?.is_2fa_enabled, false);
+
+  const totp = speakeasy.totp({ secret: active2faSecret, encoding: 'base32' });
+  const good = await invoke(authController.enable2FA, req({ token: totp }));
+  assert.equal(good.statusCode, 200, JSON.stringify(good.body));
+  assert.equal(db.profiles.find((p) => p.id === 'admin-1')?.is_2fa_enabled, true);
+});
+
+
+test("email-only: no phone/SMS OTP endpoint is mounted or routed", async () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const appSource = fs.readFileSync(path.join(__dirname, "../../app.ts"), "utf8");
+  const routeSource = fs.readFileSync(path.join(__dirname, "auth.routes.ts"), "utf8");
+
+  assert.equal(/phone-verify|\/api\/v1\/phone/.test(appSource), false);
+  assert.equal(/["']\/[^"']*(phone|sms)/i.test(routeSource), false);
+  assert.ok(routeSource.includes("/email-code/request"));
+  assert.ok(routeSource.includes("/email-code/verify"));
+  assert.ok(routeSource.includes("/password/reset"));
 });

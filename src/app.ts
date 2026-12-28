@@ -3,6 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import cookieParser from 'cookie-parser';
 import { createCorsOptions } from './config/cors';
+import { isCommercialEnabled } from './config/commercial';
 import { requireSupportedNativeVersion } from './middlewares/requireSupportedNativeVersion';
 import { requestTiming } from './middlewares/requestMetrics';
 import { liveProbe, readyProbe } from './features/system/health.controller';
@@ -137,8 +138,8 @@ app.get('/health/live', liveProbe);
 app.get('/health/ready', readyProbe);
 
 // Application Routes (Standard API v1)
-import phoneVerifyRoutes from './modules/phone-verify/phone-verify.routes';
-app.use('/api/v1/phone', phoneVerifyRoutes);
+// Phone/SMS OTP verification was removed from the product: authentication is
+// e-mail only (verification code, password recovery, Google OAuth).
 app.use('/api/v1/auth', authRoutes); 
 app.use('/api/v1/profiles', profileRoutes);
 // The student app was specified with the singular path, older clients use the
@@ -216,15 +217,39 @@ app.use('/api/v1/exams/bookmark', examBookmarkRoutes);
 
 // সিস্টেম, ফাইন্যান্স এবং অন্যান্য রাউট
 app.use('/api/v1/system', systemRoutes); 
-app.use('/api/v1/finance', financeRoutes); 
+// Commercial modules (Premium, Coins, Marketplace, Payments) are dormant on the
+// free platform. The routers are not mounted at all, so no request — including
+// an authenticated admin one — can start a transaction. The 410 handler keeps
+// the failure explicit for any older client that still calls the old paths.
+const commercialDisabled = (_req: Request, res: Response) => {
+  res.status(410).json({
+    success: false,
+    code: 'COMMERCIAL_DISABLED',
+    message: 'This feature is no longer available. Porokh is free for everyone.'
+  });
+};
+const commercialPaths = [
+  '/api/v1/finance',
+  '/api/v1/monetization',
+  '/api/v1/marketplace',
+  '/api/v1/coins',
+  '/api/v1/subscriptions',
+  '/api/v1/payments',
+];
+if (isCommercialEnabled()) {
+  app.use('/api/v1/finance', financeRoutes); 
+  app.use('/api/v1/monetization', monetizationRoutes); 
+  app.use('/api/v1/marketplace', marketplaceRoutes);
+} else {
+  for (const path of commercialPaths) app.use(path, commercialDisabled);
+}
+
 app.use('/api/v1/notifications/admin', notificationsAdminRoutes); 
 app.use('/api/v1/notices/admin', noticeAdminRoutes);
 app.use('/api/v1/notices', noticeUserRoutes);
 app.use('/api/v1/admin/support', supportAdminRoutes);
 app.use('/api/v1/support', supportRoutes);
 app.use('/api/v1/notifications', notificationRoutes); 
-app.use('/api/v1/monetization', monetizationRoutes); 
-app.use('/api/v1/marketplace', marketplaceRoutes);
 app.use('/api/v1/history', historyRoutes); 
 app.use('/api/v1/progress', progressRoutes); 
 app.use('/api/v1/student-intelligence', studentIntelligenceRoutes); 

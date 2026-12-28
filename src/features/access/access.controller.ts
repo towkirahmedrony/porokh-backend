@@ -3,8 +3,21 @@ import catchAsync from '../../lib/utils/catchAsync';
 import sendResponse from '../../lib/utils/response';
 import * as accessService from './access.service';
 import { AccessError } from './access.service';
+import { isCommercialEnabled, FREE_ACCESS_STATE } from '../../config/commercial';
 
 export const getMyAccess = catchAsync(async (req: Request, res: Response) => {
+  // Free platform: report unlimited access without touching the quota tables,
+  // so no screen can show a paywall, a remaining count or a plan badge.
+  if (!isCommercialEnabled()) {
+    sendResponse(res, {
+      statusCode: 200,
+      success: true,
+      message: 'Access status fetched',
+      data: { access: FREE_ACCESS_STATE, features: [] },
+    });
+    return;
+  }
+
   const userId = (req as any).user.id;
   const status = await accessService.getQuotaStatus(userId);
   sendResponse(res, { statusCode: 200, success: true, message: 'Access status fetched', data: status });

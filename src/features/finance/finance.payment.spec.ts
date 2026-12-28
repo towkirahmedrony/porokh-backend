@@ -243,21 +243,28 @@ test('a non-pending payment cannot be approved', async () => {
 });
 
 test('an active subscription is extended by the plan duration instead of duplicated', async () => {
+  // Dates are relative to the clock so the test cannot expire: the service only
+  // extends a subscription whose end_date is still in the future.
+  const start = new Date(Date.now() - 10 * 86_400_000);
+  const end = new Date(Date.now() + 20 * 86_400_000);
+  const expectedEnd = new Date(end);
+  expectedEnd.setDate(expectedEnd.getDate() + 30);
+
   state.userSubscriptions = [
     {
       id: 'sub-1',
       user_id: 'user-1',
       plan_id: 'plan-1',
       status: 'active',
-      start_date: '2026-10-01T00:00:00.000Z',
-      end_date: '2026-11-01T00:00:00.000Z',
+      start_date: start.toISOString(),
+      end_date: end.toISOString(),
     },
   ];
 
   await approvePayment(PAYMENT_ID);
 
   assert.equal(state.userSubscriptions.length, 1);
-  assert.equal(state.userSubscriptions[0].end_date, '2026-12-01T00:00:00.000Z');
+  assert.equal(state.userSubscriptions[0].end_date, expectedEnd.toISOString());
 });
 
 test('a paid payment cannot be rejected', async () => {

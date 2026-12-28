@@ -113,16 +113,26 @@ test('a network error returns a miss and never throws to the caller', async () =
 
 test('a transport that never settles is cut off by the wrapper timeout', async () => {
   const transport = new FakeTransport();
-  transport.getDelay = new Promise<void>(() => undefined);
+  // The transport hangs until the test releases it in `finally`. Releasing it
+  // after the assertions keeps the timeout real while leaving no dangling
+  // promise for the test runner to track into the next test.
+  let releaseTransport!: () => void;
+  transport.getDelay = new Promise<void>((resolve) => {
+    releaseTransport = resolve;
+  });
   const layer = makeLayer(transport, { timeoutMs: 20 });
 
-  const started = Date.now();
-  const value = await layer.readThrough('demo', 'timeout', 60, async () => 'fallback');
-  const elapsed = Date.now() - started;
+  try {
+    const started = Date.now();
+    const value = await layer.readThrough('demo', 'timeout', 60, async () => 'fallback');
+    const elapsed = Date.now() - started;
 
-  assert.equal(value, 'fallback');
-  assert.ok(elapsed < 500, `request took ${elapsed}ms`);
-  assert.equal(layer.stats().counters.timeouts, 1);
+    assert.equal(value, 'fallback');
+    assert.ok(elapsed < 500, `request took ${elapsed}ms`);
+    assert.equal(layer.stats().counters.timeouts, 1);
+  } finally {
+    releaseTransport();
+  }
 });
 
 test('quota exhaustion opens a long breaker and stops further commands', async () => {

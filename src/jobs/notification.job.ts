@@ -4,13 +4,20 @@ import { runDispatchOnce } from '../features/notifications/notifications.dispatc
 /**
  * Dispatch backstop.
  *
- * Scheduling lives in pg_cron and delivery is idempotent, so this timer is a
- * convenience while the process happens to be awake. cron-job.org's call to
- * /internal/notifications/dispatch is what keeps delivery moving when Render
- * has put the instance to sleep.
+ * This timer only runs while the Render instance is awake, so it is NOT the
+ * schedule of record: on the free plan the process sleeps. Delivery has to be
+ * driven from outside the process — the scheduled pg_cron pg_net/planner jobs
+ * documented in NOTIFICATIONS.md (applied out-of-band in the Supabase project,
+ * not present in `supabase/migrations`) and/or the external cron-job.org call
+ * to `POST /internal/notifications/dispatch` (authenticated with
+ * `INTERNAL_CRON_SECRET`). Both are idempotent because claiming a row is a
+ * compare-and-set on `push_attempts`.
+ *
+ * See docs/FREE_PLATFORM_TRANSITION.md § Notification scheduler for the manual
+ * verification steps that cannot be done from the repositories.
  */
 export const initNotificationCron = (): void => {
-  console.log('⏳ Notification dispatcher backstop every 30s (authoritative schedule is pg_cron)');
+  console.log('⏳ Notification dispatcher backstop every 30s (external schedule of record; in-process timer is a backstop)');
 
   cron.schedule('*/30 * * * * *', () => {
     void runDispatchOnce()
