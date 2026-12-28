@@ -103,7 +103,9 @@ export const buildAllowedOrigins = ({
     ...parseClientUrls(clientUrl),
   ];
 
-  if (nodeEnv !== 'production') {
+  // Fail closed: local origins are added only for an explicit development
+  // run. An unset/typo'd NODE_ENV must never widen the production allowlist.
+  if (nodeEnv === 'development') {
     origins.push(...LOCAL_DEV_ORIGINS);
   }
 

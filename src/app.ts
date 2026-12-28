@@ -79,6 +79,18 @@ const app: Application = express();
 // left-most X-Forwarded-For entry and defeat IP rate limiting.
 app.set('trust proxy', 1);
 
+// Do not advertise the framework in a response header.
+app.disable('x-powered-by');
+
+// Baseline security headers for the API responses (F-08).
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+
 // Emits one structured line per slow request; see requestMetrics.ts.
 app.use(requestTiming);
 
