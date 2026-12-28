@@ -94,7 +94,7 @@ export const recordStudyActivity = async (userId: string) => {
 
     const [
       { data: activity, error: activityErr },
-      { count: submittedToday, error: countErr },
+      { data: submittedToday, error: countErr },
       { data: profile },
     ] = await Promise.all([
       supabaseAdmin
@@ -105,7 +105,7 @@ export const recordStudyActivity = async (userId: string) => {
         .maybeSingle(),
       supabaseAdmin
         .from('exam_history')
-        .select('id', { count: 'exact', head: true })
+        .select('id, time_taken')
         .eq('user_id', userId)
         .not('submitted_at', 'is', null)
         .or('status.is.null,status.neq.fraud_detected')
@@ -120,7 +120,13 @@ export const recordStudyActivity = async (userId: string) => {
 
     // submitted_at is the source of truth: abandoned attempts have no result
     // row and never reach this function, so they cannot create a study day.
-    const examsTaken = Math.max(submittedToday ?? 0, 1);
+    const examsTaken = Math.max(submittedToday?.length ?? 0, 1);
+    // time_taken is stored in seconds; the daily activity is in whole minutes.
+    const studyTimeSeconds = (submittedToday ?? []).reduce(
+      (sum, row) => sum + (Number(row.time_taken) || 0),
+      0
+    );
+    const studyTimeMinutes = Math.round(studyTimeSeconds / 60);
     // A freeze-only day has exams_taken = 0, so its first real exam still pays.
     const isFirstExamOfDay = (activity?.exams_taken ?? 0) === 0;
 
@@ -167,6 +173,7 @@ export const recordStudyActivity = async (userId: string) => {
         user_id: userId,
         activity_date: today,
         exams_taken: examsTaken,
+        study_time_minutes: studyTimeMinutes,
         xp_earned: (activity?.xp_earned ?? 0) + xpReward,
       },
       { onConflict: 'user_id,activity_date' }

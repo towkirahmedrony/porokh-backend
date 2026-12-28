@@ -32,6 +32,7 @@ router.use(requireAuth);
 router.post('/logout', authController.logout);
 router.post('/save-device', authController.saveDeviceInfo);
 router.get('/profile', authController.getProfile);
+router.post('/touch', authController.touchActivity);
 router.get('/permissions', authController.getRoleAndPermissions);
 // Enrollment routes are staff-only and pass through rbacGuard, so a session
 // that has not proved the second factor cannot rotate a 2FA-enabled account's

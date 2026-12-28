@@ -7,6 +7,18 @@ import { measureSubmissionPhaseSync } from './examSubmissionPerformance';
 import { ExamPracticeService } from './exam.practice.service';
 import { submitOfflineAttempt } from './exam.offline.service';
 import { recordStudyActivity } from '../growth/streak.service';
+import { authService } from '../auth/auth.service';
+import { clientIpFromRequest, userAgentFromRequest } from '../enterprise/staffActivity.service';
+
+const deviceTypeFromUserAgent = (userAgent: string): string => {
+  const ua = userAgent.toLowerCase();
+  if (ua.includes('android')) return 'android';
+  if (ua.includes('iphone') || ua.includes('ipad') || ua.includes('ios')) return 'ios';
+  if (ua.includes('windows')) return 'windows';
+  if (ua.includes('macintosh') || ua.includes('mac os')) return 'mac';
+  if (ua.includes('linux')) return 'linux';
+  return 'web';
+};
 import { awardGroupXpToActiveGroups } from '../groups/groups.xp';
 import logger from '../../lib/utils/logger';
 
@@ -239,10 +251,16 @@ export const startMistakePractice = catchAsync(async (req: Request, res: Respons
 export const submitExam = catchAsync(async (req: Request, res: Response) => {
   const userId = getAuthUserId(req);
 
+  const userAgent = userAgentFromRequest(req);
   const result = await ExamUserService.submitExamResult({
     ...req.body,
     user_id: userId,
+    ip_address: clientIpFromRequest(req),
+    user_agent: userAgent,
+    device_type: deviceTypeFromUserAgent(userAgent),
   }, req.submissionPerformance);
+
+  void authService.updateLastActive(userId).catch(() => undefined);
 
   // A duplicate submission is not a new study event and must not earn the
   // day's first-session reward twice. The result is already persisted at this
@@ -324,7 +342,13 @@ export const createGroupBattle = catchAsync(async (req: Request, res: Response) 
  */
 export const submitOfflineAttemptHandler = catchAsync(async (req: Request, res: Response) => {
   const userId = getAuthUserId(req);
-  const result = await submitOfflineAttempt(userId, req.body ?? {});
+  const userAgent = userAgentFromRequest(req);
+  const result = await submitOfflineAttempt(userId, {
+    ...(req.body ?? {}),
+    ip_address: clientIpFromRequest(req),
+    user_agent: userAgent,
+    device_type: deviceTypeFromUserAgent(userAgent),
+  });
 
   sendResponse(res, {
     statusCode: 200,

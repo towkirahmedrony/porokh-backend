@@ -514,36 +514,9 @@ export const getUserBookmarks = async (userId: string) => {
   });
 };
 
-const resolveMistakeQuestionId = async (
-  mistakeId: string,
-  userId: string
-): Promise<string> => {
-  const { data, error } = await supabase
-    .from('wrong_answers')
-    .select('id, question_id')
-    .eq('user_id', userId)
-    .or(`id.eq.${mistakeId},question_id.eq.${mistakeId}`)
-    .limit(1)
-    .maybeSingle();
-
-  if (error) return mistakeId;
-  return normalizeId(data?.question_id) || mistakeId;
-};
-
 export const deleteMistakeRecord = async (mistakeId: string, userId: string) => {
-  const normalizedId = normalizeId(mistakeId);
-  if (!normalizedId) return true;
-
-  const questionId = await resolveMistakeQuestionId(normalizedId, userId);
-
-  // Clear a legacy row as well as any id-based match.
-  const { error } = await supabase
-    .from('wrong_answers')
-    .delete()
-    .eq('user_id', userId)
-    .or(`id.eq.${normalizedId},question_id.eq.${questionId}`);
-
-  if (error && !isMissingRelationError(error)) throw error;
+  const questionId = normalizeId(mistakeId);
+  if (!questionId) return true;
 
   const createdAt = new Date().toISOString();
   const { error: dismissError } = await supabase

@@ -34,6 +34,10 @@ const withoutSensitiveSettings = (profile: Record<string, any> | null): Profile 
   return { ...profile, settings: safeSettings } as Profile;
 };
 
+const LAST_ACTIVE_THROTTLE_MS = 5 * 60 * 1000;
+const LAST_ACTIVE_CACHE_MAX = 5_000;
+const lastActiveTouchedAt = new Map<string, number>();
+
 export const authService = {
   async revokeApplicationSession(accessToken: string): Promise<void> {
     const { error } = await createUserSupabaseClient(accessToken).rpc('revoke_current_admin_auth_session');
@@ -47,7 +51,25 @@ export const authService = {
   },
 
   async updateLastActive(userId: string): Promise<void> {
-    await supabase.from('profiles').update({ last_active_at: new Date().toISOString() }).eq('id', userId);
+    if (!userId) return;
+    const now = Date.now();
+    const lastTouch = lastActiveTouchedAt.get(userId);
+    if (lastTouch !== undefined && now - lastTouch < LAST_ACTIVE_THROTTLE_MS) return;
+    lastActiveTouchedAt.set(userId, now);
+    if (lastActiveTouchedAt.size > LAST_ACTIVE_CACHE_MAX) {
+      const oldest = lastActiveTouchedAt.keys().next().value;
+      if (oldest !== undefined) lastActiveTouchedAt.delete(oldest);
+    }
+    const cutoff = new Date(now - LAST_ACTIVE_THROTTLE_MS).toISOString();
+    const { error } = await supabase
+      .from('profiles')
+      .update({ last_active_at: new Date(now).toISOString() })
+      .eq('id', userId)
+      .or(`last_active_at.is.null,last_active_at.lt.${cutoff}`);
+    if (error) {
+      lastActiveTouchedAt.delete(userId);
+      throw error;
+    }
   },
 
   async getUserRole(userId: string): Promise<string> {

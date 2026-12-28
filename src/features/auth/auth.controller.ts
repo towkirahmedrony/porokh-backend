@@ -251,6 +251,13 @@ export const authController = {
    * the same Supabase Auth password verification as email login. The response
    * never includes the resolved email or profile data.
    */
+  async touchActivity(req: Request, res: Response) {
+    const userId = (req as any).user?.id;
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    void authService.updateLastActive(userId).catch(() => undefined);
+    return res.status(200).json({ success: true });
+  },
+
   async usernameLogin(req: Request, res: Response) {
     const username = typeof req.body?.username === 'string' ? req.body.username : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -269,6 +276,8 @@ export const authController = {
       if (!auth?.session) {
         return res.status(401).json({ success: false, message: 'Invalid username or password' });
       }
+
+      void authService.updateLastActive(auth.user.id).catch(() => undefined);
 
       return res.status(200).json({
         success: true,
@@ -348,6 +357,7 @@ export const authController = {
       }
 
       await logStaffLogin(req, { userId, email, role, success: true, reason: 'success' });
+      void authService.updateLastActive(userId).catch(() => undefined);
 
       return res.status(200).json({
         token: auth.session.access_token,

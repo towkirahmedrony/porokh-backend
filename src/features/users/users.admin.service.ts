@@ -412,7 +412,7 @@ export const getUser360Profile = async (userId: string): Promise<User360Response
         .order('created_at', { ascending: false })
         .limit(200),
       supabase.from('bookmarks').select('id', { count: 'exact', head: true }).eq('user_id', userId),
-      supabase.from('wrong_answers').select('id', { count: 'exact', head: true }).eq('user_id', userId),
+      supabase.rpc('user_mistake_questions', { p_user_id: userId }),
       supabase
         .from('group_members')
         .select('role, contribution_xp, joined_at, study_groups(id, name, icon, group_level)')
@@ -476,7 +476,7 @@ export const getUser360Profile = async (userId: string): Promise<User360Response
   const [
     exams,
     bookmarks,
-    wrongAnswers,
+    mistakes,
     group,
     subscriptions,
     coins,
@@ -560,7 +560,7 @@ export const getUser360Profile = async (userId: string): Promise<User360Response
     },
     academic_engagement: {
       bookmarks_count: bookmarks.count ?? 0,
-      wrong_answers_count: wrongAnswers.count ?? 0,
+      wrong_answers_count: (mistakes.data ?? []).length,
     },
     support_activity: {
       reports_submitted: (reports.data ?? []).length,

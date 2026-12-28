@@ -18,6 +18,9 @@ export interface OfflineAttemptPayload {
   answers?: unknown;
   time_taken?: unknown;
   is_timeout?: unknown;
+  ip_address?: unknown;
+  user_agent?: unknown;
+  device_type?: unknown;
 }
 
 export interface OfflineAttemptResult {
@@ -184,7 +187,7 @@ export const submitOfflineAttempt = async (
 
   const { data: paperRow } = await supabase
     .from('exam_papers')
-    .select('id, is_published, is_premium, start_time, end_time, default_negative_marks')
+    .select('id, is_published, is_premium, start_time, end_time, default_negative_marks, pass_mark')
     .eq('id', examId)
     .maybeSingle();
 
@@ -232,30 +235,34 @@ export const submitOfflineAttempt = async (
   });
 
   const submittedAt = new Date().toISOString();
+  const passMark = asNumber((paperRow as AnyRecord)?.pass_mark, 0);
+  const historyPayload: AnyRecord = {
+    user_id: userId,
+    exam_id: examId,
+    score: graded.score,
+    total_marks: graded.totalMarks,
+    correct_count: graded.correctCount,
+    wrong_count: graded.wrongCount,
+    skipped_count: graded.skippedCount,
+    time_taken: Math.max(0, asNumber(payload.time_taken, 0)),
+    is_timeout: payload.is_timeout === true,
+    submitted_at: submittedAt,
+    attempt_id: attemptId,
+    ip_address: asString(payload.ip_address) || null,
+    user_agent: asString(payload.user_agent) || null,
+    device_type: asString(payload.device_type) || null,
+    details_json: {
+      source: 'offline',
+      questions: graded.details,
+    },
+  };
+  if (passMark > 0) {
+    historyPayload.status = graded.score >= passMark ? 'passed' : 'failed';
+  }
 
   const { data: saved, error } = await supabase
     .from('exam_history')
-    .insert([
-      {
-        user_id: userId,
-        exam_id: examId,
-        score: graded.score,
-        total_marks: graded.totalMarks,
-        correct_count: graded.correctCount,
-        wrong_count: graded.wrongCount,
-        skipped_count: graded.skippedCount,
-        time_taken: Math.max(0, asNumber(payload.time_taken, 0)),
-        status: 'completed',
-        is_timeout: payload.is_timeout === true,
-        submitted_at: submittedAt,
-        attempt_id: attemptId,
-        practice_mode: 'offline',
-        details_json: {
-          source: 'offline',
-          questions: graded.details,
-        },
-      },
-    ])
+    .insert([historyPayload])
     .select('id')
     .single();
 
@@ -285,20 +292,22 @@ export const submitOfflineAttempt = async (
     throw new Error(error.message);
   }
 
-  // Wrong answers feed mistake practice. Best-effort: a failure here must not
-  // lose a result the student already earned.
-  if (graded.wrongQuestionIds.length > 0) {
-    await supabase
-      .from('wrong_answers')
-      .insert(
-        graded.wrongQuestionIds.map((questionId) => ({
-          user_id: userId,
-          question_id: questionId,
-          exam_id: examId,
-          selected_option: asString(answers?.[questionId]) || null,
-        }))
-      )
-      .then(undefined, () => undefined);
+  const savedId = String((saved as AnyRecord)?.id ?? '');
+  const detailRows = graded.details.map((item) => ({
+    exam_history_id: savedId,
+    question_id: item.question_id,
+    selected_option: item.selected_option,
+    is_correct: item.is_correct,
+    marks_awarded: item.marks,
+    created_at: submittedAt,
+  }));
+  if (detailRows.length > 0) {
+    const { error: detailError } = await supabase
+      .from('exam_history_details')
+      .insert(detailRows);
+    if (detailError) {
+      console.error('Offline exam history details insert error:', detailError);
+    }
   }
 
   return {

@@ -29,6 +29,9 @@ type SubmitExamPayload = {
   answers?: Record<string, string | number | null | undefined>;
   question_ids?: string[];
   time_taken?: number;
+  ip_address?: string | null;
+  user_agent?: string | null;
+  device_type?: string | null;
 };
 
 const XP_RULES_CACHE_TTL_MS = 60_000;
@@ -1001,6 +1004,8 @@ export class ExamUserService {
     let examTotalMarks: number | null = null;
     let resultPublishTime: string | null = null;
     let examTitle = 'Exam';
+    let passMark: number | null = null;
+    let showLeaderboard = false;
 
     // Paper metadata, per-question marks and question content are three
     // independent reads. They are issued together so a submission pays one
@@ -1012,7 +1017,7 @@ export class ExamUserService {
           'exam_metadata_retrieval',
           () => measureSupabaseOperation(trace, 'exam_papers.read_submission_metadata', () => supabase
             .from('exam_papers')
-            .select('id, title, title_en, default_negative_marks, total_marks, result_publish_time, is_published')
+            .select('id, title, title_en, default_negative_marks, total_marks, result_publish_time, is_published, pass_mark, show_leaderboard')
             .eq('id', examId)
             .maybeSingle())
         )
@@ -1071,6 +1076,10 @@ export class ExamUserService {
       examTotalMarks = Number(examData.total_marks ?? 0);
       resultPublishTime = examData.result_publish_time ?? null;
       examTitle = String(examData.title_en || examData.title || 'Exam');
+      passMark = examData.pass_mark !== null && examData.pass_mark !== undefined
+        ? Number(examData.pass_mark)
+        : null;
+      showLeaderboard = examData.show_leaderboard === true;
     }
 
     const questionConfig = new Map<string, QuestionMarkConfig>();
@@ -1266,7 +1275,16 @@ export class ExamUserService {
       time_taken: timeTakenSeconds,
       details_json: detailsJson,
       submitted_at: submittedAt,
+      ip_address: payload.ip_address ?? null,
+      user_agent: payload.user_agent ?? null,
+      device_type: payload.device_type ?? null,
     };
+
+    // Status is only meaningful for a real exam paper with a pass mark.
+    // Practice/untracked submissions keep status null.
+    if (examId && passMark !== null && Number.isFinite(passMark) && passMark > 0) {
+      resultPayload.status = finalScore >= passMark ? 'passed' : 'failed';
+    }
 
     // Only write attempt_id when an attempt actually exists. Writing an
     // explicit null requires the column to exist, which would make every
