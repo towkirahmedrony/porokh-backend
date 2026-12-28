@@ -76,9 +76,8 @@ export const emailOtpController = {
         });
       }
 
-      // Signing the user in right after verification keeps the onboarding
-      // step seamless (the account was created without an active session).
-      const session = await authService.mintSessionForEmail(result.email);
+      // verifyOtp already returns a real session; minting is only a fallback.
+      const session = result.session ?? (await authService.mintSessionForEmail(result.email));
       return res.status(200).json({
         success: true,
         session: session
