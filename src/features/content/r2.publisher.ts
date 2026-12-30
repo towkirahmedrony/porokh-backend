@@ -310,10 +310,29 @@ const request = async (
   return { ok: response.ok, status: response.status, body };
 };
 
+/**
+ * One manifest write at a time.
+ *
+ * The Worker keeps the manifest as a single object: two publishes that both
+ * read it and write it back would lose one of the two entries. The admin
+ * hooks, the manual full sync and the queue drain all end up here, so the
+ * queue is the lock — the drain holds it for its whole batch.
+ */
+let publishChain: Promise<unknown> = Promise.resolve();
+
+const withPublishLock = async <T>(work: () => Promise<T>): Promise<T> => {
+  const run = publishChain.then(work, work);
+  publishChain = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+};
+
 /** Removes a paper from the public cache (unpublish, premium, delete). */
-export const removePaperFromContentCache = async (
+const removePaperUnlocked = async (
   paperId: string,
-  config: ContentPublishConfig | null = readContentPublishConfig()
+  config: ContentPublishConfig | null
 ): Promise<PublishOutcome> => {
   if (!config) return { status: 'cached-disabled', paperId };
 
@@ -335,13 +354,18 @@ export const removePaperFromContentCache = async (
   }
 };
 
+export const removePaperFromContentCache = (
+  paperId: string,
+  config: ContentPublishConfig | null = readContentPublishConfig()
+): Promise<PublishOutcome> => withPublishLock(() => removePaperUnlocked(paperId, config));
+
 /**
  * Publishes (or removes) one paper. Safe to call on every admin mutation: it
  * decides from the current database state what the public cache should hold.
  */
-export const publishPaperToContentCache = async (
+const publishPaperUnlocked = async (
   paperId: string,
-  config: ContentPublishConfig | null = readContentPublishConfig()
+  config: ContentPublishConfig | null
 ): Promise<PublishOutcome> => {
   if (!config) return { status: 'cached-disabled', paperId };
 
@@ -359,7 +383,7 @@ export const publishPaperToContentCache = async (
   if (!built) {
     // Not eligible any more (draft, premium, live window, or emptied): the
     // stale copy has to go, or it stays readable by URL forever.
-    return removePaperFromContentCache(paperId, config);
+    return removePaperUnlocked(paperId, config);
   }
 
   const revision = revisionOf({ ...built.payload, generatedAt: undefined });
@@ -391,6 +415,29 @@ export const publishPaperToContentCache = async (
  * copies are versioned by content hash — without this the old revision would
  * stay the one the manifest points at.
  */
+export const publishPaperToContentCache = (
+  paperId: string,
+  config: ContentPublishConfig | null = readContentPublishConfig()
+): Promise<PublishOutcome> => withPublishLock(() => publishPaperUnlocked(paperId, config));
+
+/**
+ * Publishes a batch of papers, one after another, under a single lock.
+ *
+ * The queue drain owns the manifest for the whole batch: interleaving it with
+ * another publish is exactly the lost-update this lock exists to prevent.
+ */
+export const publishPapersInBatch = async (
+  paperIds: string[],
+  config: ContentPublishConfig | null = readContentPublishConfig()
+): Promise<Array<{ paperId: string; outcome: PublishOutcome }>> =>
+  withPublishLock(async () => {
+    const results: Array<{ paperId: string; outcome: PublishOutcome }> = [];
+    for (const paperId of paperIds) {
+      results.push({ paperId, outcome: await publishPaperUnlocked(paperId, config) });
+    }
+    return results;
+  });
+
 export const republishPapersForQuestions = async (
   questionIds: string[],
   config: ContentPublishConfig | null = readContentPublishConfig()
@@ -411,8 +458,8 @@ export const republishPapersForQuestions = async (
     }
   }
 
-  for (const paperId of paperIds) {
-    await publishPaperToContentCache(paperId, config);
+  if (paperIds.size > 0) {
+    await publishPapersInBatch(Array.from(paperIds), config);
   }
 
   return paperIds.size;
@@ -451,8 +498,11 @@ export const syncContentCache = async (
 
   const report = { enabled: true, published: 0, removed: 0, failed: 0, skipped: 0 };
 
-  for (const id of ids) {
-    const outcome = await publishPaperToContentCache(id, config);
+  // One lock for the whole resync: it writes the manifest for every paper, and
+  // a queue drain landing in the middle of it would lose one of the two.
+  const results = await publishPapersInBatch(ids, config);
+
+  for (const { outcome } of results) {
     if (outcome.status === 'published') report.published += 1;
     else if (outcome.status === 'removed') report.removed += 1;
     else if (outcome.status === 'failed') report.failed += 1;

@@ -389,14 +389,14 @@ test('the deployed user-app origin is allowed by CORS', async () => {
   const response = await fetch(`${baseUrl}/api/v1/me/access`, {
     method: 'OPTIONS',
     headers: {
-      origin: 'https://parapothexam.web.app',
+      origin: 'https://porokh.pages.dev',
       'access-control-request-method': 'GET',
       'access-control-request-headers': 'authorization',
     },
   });
 
   assert.ok(response.status === 204 || response.status === 200, `unexpected status ${response.status}`);
-  assert.equal(response.headers.get('access-control-allow-origin'), 'https://parapothexam.web.app');
+  assert.equal(response.headers.get('access-control-allow-origin'), 'https://porokh.pages.dev');
   assert.equal(response.headers.get('access-control-allow-credentials'), 'true');
 });
 
@@ -404,13 +404,13 @@ test('the deployed admin-panel origin is allowed by CORS', async () => {
   const response = await fetch(`${baseUrl}/api/v1/admin/access/quotas`, {
     method: 'OPTIONS',
     headers: {
-      origin: 'https://parapoth-studio.web.app',
+      origin: 'https://porokh-admin.pages.dev',
       'access-control-request-method': 'GET',
       'access-control-request-headers': 'authorization',
     },
   });
 
-  assert.equal(response.headers.get('access-control-allow-origin'), 'https://parapoth-studio.web.app');
+  assert.equal(response.headers.get('access-control-allow-origin'), 'https://porokh-admin.pages.dev');
 });
 
 test('an unknown origin is still rejected', async () => {

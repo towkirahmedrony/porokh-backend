@@ -15,23 +15,28 @@ import {
 // ---------------------------------------------------------------------------
 
 export const clientIpFromRequest = (req: Request): string => {
-  const forwarded = req.headers['x-forwarded-for'];
+  // A controller test (and any non-HTTP caller) may pass a bare request: the
+  // IP is diagnostic metadata, so missing headers mean "unknown", not a throw.
+  const headers = req?.headers ?? {};
+  const forwarded = headers['x-forwarded-for'];
   let ip = '';
-  if (req.ips && req.ips.length > 0) ip = req.ips[0];
+  if (req?.ips && req.ips.length > 0) ip = req.ips[0];
   else if (typeof forwarded === 'string') ip = forwarded.split(',')[0].trim();
   else if (Array.isArray(forwarded)) ip = forwarded[0] ?? '';
   if (!ip) {
-    const realIp = req.headers['x-real-ip'];
-    const cfIp = req.headers['cf-connecting-ip'];
+    const realIp = headers['x-real-ip'];
+    const cfIp = headers['cf-connecting-ip'];
     if (typeof realIp === 'string') ip = realIp;
     else if (typeof cfIp === 'string') ip = cfIp;
-    else ip = req.ip || req.socket?.remoteAddress || '';
+    else ip = req?.ip || req?.socket?.remoteAddress || '';
   }
   return ip.replace(/^::ffff:/, '').slice(0, 64);
 };
 
 export const userAgentFromRequest = (req: Request): string =>
-  (req.headers['user-agent'] ?? '').slice(0, 500);
+  // A controller test (and any non-HTTP caller) may pass a bare request; the
+  // user agent is diagnostic metadata, so a missing header is empty, not fatal.
+  (req?.headers?.['user-agent'] ?? '').slice(0, 500);
 
 export interface StaffActivityEntry {
   userId: string | null;

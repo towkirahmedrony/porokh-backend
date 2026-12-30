@@ -15,6 +15,7 @@ import adminProfileRoutes from './features/profile/profile.admin.routes';
 import usersAdminRoutes from './features/users/users.admin.routes';
 import hscBatchesAdminRoutes from './features/hsc-batches/hscBatches.admin.routes';
 import contentRoutes from './features/content/content.routes'; 
+import { ContentPublishRoutes } from './features/content/content.publish.routes';
 import communityAdminRoutes from './features/community/community.admin.routes';
 import communityUserRoutes from './features/community/community.user.routes';
 import dashboardAdminRoutes from './features/dashboard/dashboard.admin.routes';
@@ -185,6 +186,9 @@ app.use(
 );
 
 // 🛠️ Content & Institutions Fix
+// The cron-driven publish queue has no session: its own router, mounted before
+// the authenticated content routes so a Postgres tick reaches it.
+app.use('/api/v1/content/cache', ContentPublishRoutes);
 app.use('/api/v1/content', contentRoutes);
 app.use('/api/v1/admin/content', contentRoutes);
 app.use('/api/v1/institutions', contentRoutes); // Frontend compatibility

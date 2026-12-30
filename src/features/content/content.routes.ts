@@ -20,6 +20,7 @@ import {
   publishPaperToContentCache,
   syncContentCache,
 } from './r2.publisher';
+import { clearQueueCoveredBy } from './r2.queue';
 
 const router = Router();
 
@@ -121,7 +122,16 @@ router.post(
       return;
     }
 
+    // The full resync covers every queued paper it published, so those queue
+    // rows can go — but only when nothing in it failed, or a paper that failed
+    // would be dropped from the queue and never retried.
+    const syncedAt = new Date().toISOString();
     const report = await syncContentCache();
+
+    if (report.enabled && report.failed === 0) {
+      await clearQueueCoveredBy(syncedAt);
+    }
+
     sendResponse(res, {
       statusCode: 200,
       success: true,

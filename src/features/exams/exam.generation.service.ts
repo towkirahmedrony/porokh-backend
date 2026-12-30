@@ -20,6 +20,7 @@ import { supabase } from '../../config/supabase';
 import { cache } from '../../lib/cache/cache';
 import logger from '../../lib/utils/logger';
 import { ExamAuthoringError, MAX_EXAM_QUESTIONS } from './exam.authoring';
+import { publishPaperToContentCache } from '../content/r2.publisher';
 import {
   assertNoDuplicateQuestions,
   assertSelectionMatchesDistribution,
@@ -750,6 +751,14 @@ export class ExamGenerationService {
           'GENERATION_PUBLISH_FAILED'
         );
       }
+    }
+
+    // The generated paper was published directly above (it did not go through
+    // the admin publish toggle), so the public static cache has to be written
+    // here or the app never sees the file. Best-effort by design: a Worker
+    // outage must not undo an exam that was created successfully.
+    if (config.is_published) {
+      await publishPaperToContentCache(paperId);
     }
 
     logger.info('[exam-generation] exam generated', {

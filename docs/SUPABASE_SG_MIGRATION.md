@@ -41,6 +41,7 @@ backend, DB and cache sit in one region.
 
 ## Verify after cutover
 
-- `curl -s -o /dev/null -w "%{http_code}" https://parapoth-backend.onrender.com/api/v1/...`
+- `curl -s -o /dev/null -w "%{http_code}" $API_URL/api/v1/...` (where `API_URL` is
+the deployed backend origin)
 - Watch Render logs for Supabase errors.
 - Once verified, the old project can be paused.
