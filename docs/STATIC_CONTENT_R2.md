@@ -52,6 +52,7 @@ on the Worker can extend it without a redeploy of the app.
 | --- | --- | --- |
 | Render backend | `CONTENT_WORKER_URL` | `https://porokh-content.towkirahmed546.workers.dev` |
 | Render backend | `CONTENT_WORKER_TOKEN` | the Worker's `CONTENT_TOKEN` |
+| Render backend | `CONTENT_SYNC_SECRET` | the same value as the Vault secret `content_publish_secret` |
 | Vercel / Cloudflare Pages (app) | `VITE_CONTENT_BASE_URL` | same Worker URL |
 | Worker | `CONTENT_TOKEN` | secret binding |
 | Worker | `ALLOWED_ORIGINS` | optional extra origins, comma separated |
@@ -75,6 +76,55 @@ Supabase exactly as before.
 
 All of it is best-effort: a Worker outage is logged and never fails the admin
 action, and the sync endpoint repairs the manifest afterwards.
+
+## Automatic publishing (queue + cron)
+
+The publish hooks above only run when something calls them. A paper created
+published, a live window that closes with no write at all, or a Worker that was
+down during a publish used to stay stale until someone pressed the button.
+
+```
+content change -> trigger -> cache_publish_queue(paper_id)
+   every minute -> cache_publish_tick() -> pg_net POST (only if a row is > 60 s old)
+      -> POST /api/v1/content/cache/publish-pending   (x-content-sync-secret)
+         -> publish eligible papers, remove the rest -> delete the row
+```
+
+* `cache_publish_queue` is database-only: RLS with no policies, `revoke` from
+  `anon`/`authenticated`.
+* Triggers `trg_cp_*` sit beside the `trg_cv_*` version triggers: those count
+  that something changed, these record *which paper* has to be rebuilt. They
+  cover `exam_papers`, `exam_paper_questions`, `questions`, `comprehensions`
+  (the stimulus) and `media_library` (the stimulus image). Attempt counters on
+  `questions` are ignored on purpose.
+* Live windows need no write: `cache_publish_enqueue_window_changes()` queues a
+  published paper whose `start_time`/`end_time` boundary was crossed in the last
+  two minutes.
+* A row leaves the queue only after a successful publish/remove **and** only if
+  its `changed_at` is still the version that was claimed. A failure keeps the
+  row with `attempts` + 1 and `last_error`, and the next tick retries it.
+* Publishing is serialized in the backend (one manifest write at a time), so the
+drain, the admin hooks and the full resync cannot overwrite each other's
+  manifest entry.
+* The manual **Sync public cache** button is unchanged: it is still the full
+  reconciliation, and it clears the queue rows it covered when nothing failed.
+
+### Turning it on
+
+1. Apply `supabase/migrations/20270103000000_cache_publish_queue.sql`.
+2. Set `CONTENT_SYNC_SECRET` on Render (any long random string).
+3. Store the same value and the endpoint URL in Vault:
+   ```sql
+   select public.cache_publish_store_cron_secret(
+     '<same secret>',
+     'https://<render-host>/api/v1/content/cache/publish-pending'
+   );
+   ```
+4. `select cron.unschedule('content-cache-publish-tick')` is not needed — the
+   migration replaces the job by name.
+
+Rollback: `select cron.unschedule('content-cache-publish-tick');` and drop the
+`trg_cp_*` triggers; the manual sync button keeps working.
 
 ## Free-tier budget
 
