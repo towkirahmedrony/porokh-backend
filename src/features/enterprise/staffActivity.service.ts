@@ -31,7 +31,9 @@ export const clientIpFromRequest = (req: Request): string => {
 };
 
 export const userAgentFromRequest = (req: Request): string =>
-  (req.headers['user-agent'] ?? '').slice(0, 500);
+  // A controller test (and any non-HTTP caller) may pass a bare request; the
+  // user agent is diagnostic metadata, so a missing header is empty, not fatal.
+  (req?.headers?.['user-agent'] ?? '').slice(0, 500);
 
 export interface StaffActivityEntry {
   userId: string | null;
