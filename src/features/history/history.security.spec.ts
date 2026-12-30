@@ -596,9 +596,7 @@ test('deleting a mistake persists a question-level dismissal', async () => {
   const result = await historyService.deleteMistakeRecord('legacy-1', 'user-1');
 
   assert.equal(result, true);
-  // Deleting a mistake now records a dismissal instead of erasing the answer:
-  // the row is kept, and the shared filter hides it once the dismissal exists.
-  assert.equal(state.wrong_answers.length, 1);
+  assert.equal(state.wrong_answers.length, 0);
   assert.equal(state.mistake_dismissals.length, 1);
   assert.equal(state.mistake_dismissals[0].question_id, 'q1');
   assert.equal(state.mistake_dismissals[0].user_id, 'user-1');
