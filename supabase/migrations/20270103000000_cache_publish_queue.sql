@@ -215,6 +215,13 @@ as $$
 declare
   v_questions uuid[];
 begin
+  -- The file's URL is the only part of a media row the payload carries. A
+  -- rename or a size update is not a reason to rebuild a paper. (A trigger's
+  -- WHEN clause cannot see tg_op, so the check lives here.)
+  if tg_op = 'UPDATE' and old.file_url is not distinct from new.file_url then
+    return null;
+  end if;
+
   select coalesce(array_agg(q.id), '{}'::uuid[])
     into v_questions
     from public.comprehensions c
@@ -229,11 +236,7 @@ $$;
 drop trigger if exists trg_cp_media_library on public.media_library;
 create trigger trg_cp_media_library
   after update or delete on public.media_library
-  for each row
-  when (tg_op = 'DELETE' or old.file_url is distinct from new.file_url)
-  execute function public.trg_cp_media_library();
--- (media_library rows are updated rarely; the WHEN only avoids a lookup when
--- nothing but the file's size or name changed.)
+  for each row execute function public.trg_cp_media_library();
 
 -- 4. Live windows ------------------------------------------------------------
 -- A paper can become live, or stop being live, with no write anywhere: only the
