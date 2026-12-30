@@ -122,6 +122,9 @@ app.use(
   ['/api/v1/support', '/api/v1/admin/support', '/api/v1/reports'],
   express.json({ limit: '12mb' })
 );
+// Piku takes up to two question photos as base64 data URLs; the service
+// re-validates type, magic bytes and size before Kado ever sees them.
+app.use('/api/v1/ai/chat', express.json({ limit: '4mb' }));
 // The APK is uploaded as the raw request body, not multipart: there is exactly
 // one file and no fields, so a single buffer avoids a parser dependency. The
 // ceiling mirrors the Storage bucket limit; the service validates the bytes.

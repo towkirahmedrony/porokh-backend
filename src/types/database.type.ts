@@ -592,6 +592,7 @@ export type Database = {
           content: string
           created_at: string | null
           id: string
+          images: Json
           prompt_tokens: number | null
           role: string
           session_id: string | null
@@ -602,6 +603,7 @@ export type Database = {
           content: string
           created_at?: string | null
           id?: string
+          images?: Json
           prompt_tokens?: number | null
           role: string
           session_id?: string | null
@@ -611,6 +613,7 @@ export type Database = {
           content?: string
           created_at?: string | null
           id?: string
+          images?: Json
           prompt_tokens?: number | null
           role?: string
           session_id?: string | null

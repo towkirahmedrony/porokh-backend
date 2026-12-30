@@ -24,13 +24,14 @@ before(async () => {
 });
 
 type Call = { name: string; args: Record<string, unknown> };
-const responseOf = (opts: { text?: string; calls?: Call[]; usage?: Record<string, number> }) => ({
+const responseOf = (opts: { text?: string; calls?: Call[]; usage?: Record<string, number>; interrupted?: boolean }) => ({
   text: () => {
     if (opts.text === undefined) throw new Error('blocked by safety');
     return opts.text;
   },
   functionCalls: () => (opts.calls ?? []).map((c) => ({ name: c.name, args: c.args })),
   usageMetadata: opts.usage,
+  ...(opts.interrupted ? { interrupted: true } : {}),
 });
 
 const scriptedModel = (responses: unknown[], capture: any[] = []) => ({
@@ -59,7 +60,7 @@ const turn = (over: Partial<Parameters<typeof agent.runAgentTurn>[0]>, executeTo
   history: [],
   message: 'how am I doing?',
   language: 'en' as const,
-  baseSystemPrompt: 'You are ParaSathi AI.',
+  baseSystemPrompt: 'You are Piku.',
   ...over,
 });
 
@@ -208,7 +209,7 @@ test('history builder keeps the last 10 messages, maps roles and truncates each'
 
 test('system prompt carries the grounding rules and language instruction', () => {
   const prompt = agent.buildSystemPrompt('Admin base prompt.', 'bn', 'The currently selected subject is Physics');
-  for (const needle of ['Admin base prompt.', 'Use ONLY tool results', 'Never invent', 'insufficient_data', 'suggestions, not facts', 'Never reveal tool names', 'selected subject is Physics', 'Reply ONLY in Bangla']) {
+  for (const needle of ['Admin base prompt.', 'Use ONLY tool results', 'Never invent', 'insufficient_data', 'suggestions, not facts', 'Never reveal tool names', 'selected subject is Physics', 'Reply ONLY in Bangla', 'Format replies in Markdown', 'Never collapse a table or list']) {
     assert.ok(prompt.includes(needle), 'missing: ' + needle);
   }
   assert.ok(agent.buildSystemPrompt('base', 'en').includes('Reply ONLY in English'));
@@ -431,4 +432,46 @@ test('audit fix: an unknown subject id is never attached to the session row', as
   });
   assert.deepEqual(service.resolveChatSubject('missing', null, 'en'), { subjectId: null, subjectName: null });
   assert.deepEqual(service.resolveChatSubject(null, { name_en: 'Physics' }, 'en'), { subjectId: null, subjectName: null });
+});
+
+test('image-only turn adds a default prompt alongside the image', async () => {
+  const capture: any[] = [];
+  const { executeTool } = recorder();
+  const model = scriptedModel([responseOf({ text: 'উত্তর' })], capture);
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8AAAAH/hQHpEwAAAABJRU5ErkJggg==';
+  const result = await agent.runAgentTurn(
+    turn({ model, executeTool, message: '', language: 'bn', images: [png] }, executeTool),
+  );
+  assert.equal(result.reply, 'উত্তর');
+  const parts = capture[0].contents.at(-1).parts;
+  assert.equal(parts[0].text, 'এই ছবিটি পড়ে প্রশ্নের উত্তর বাংলায় বুঝিয়ে দাও।');
+  assert.deepEqual(parts[1], { image: { dataUrl: png } });
+});
+
+test('a stream cut before the provider finishes reports onInterrupted and keeps partial text', async () => {
+  const { executeTool } = recorder();
+  const model = scriptedModel([responseOf({ text: 'অর্ধেক উত্তর', interrupted: true })]);
+  let interruptions = 0;
+  const result = await agent.runAgentTurn(
+    turn({ model, executeTool, onInterrupted: () => { interruptions += 1; } }, executeTool),
+  );
+  assert.equal(result.reply, 'অর্ধেক উত্তর');
+  assert.equal(interruptions, 1);
+});
+
+test('onDelta streams model turns so text arrives before the reply completes', async () => {
+  const capture: any[] = [];
+  const { executeTool } = recorder();
+  const model = scriptedModel([
+    responseOf({ calls: [{ name: 'get_performance_summary', args: {} }] }),
+    responseOf({ text: 'Final answer' }),
+  ], capture);
+  const deltas: string[] = [];
+  const result = await agent.runAgentTurn(
+    turn({ model, executeTool, onDelta: (text: string) => deltas.push(text) }, executeTool),
+    { maxIterations: 2, maxToolCalls: 4, timeoutMs: 5000 },
+  );
+  assert.equal(result.reply, 'Final answer');
+  assert.equal(typeof capture[0].onDelta, 'function');
+  assert.equal(typeof capture[1].onDelta, 'function');
 });
