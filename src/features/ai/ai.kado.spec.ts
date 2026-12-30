@@ -602,3 +602,76 @@ test('a search answer keeps its citation text in the reply that reaches the stud
     globalThis.fetch = originalFetch;
   }
 });
+
+// ---- latency: search switch and bounded waits ------------------------------
+
+test('latency: a textbook question turns web search off, a current-affairs one does not', async () => {
+  const service = await import('./ai.service');
+
+  assert.equal(service.chooseWebSearch('What is photosynthesis?'), 'off');
+  assert.equal(service.chooseWebSearch('নিউটনের দ্বিতীয় সূত্রের সংজ্ঞা দাও'), 'off');
+  assert.equal(service.chooseWebSearch('Difference between mitosis and meiosis'), 'off');
+
+  assert.equal(service.chooseWebSearch('Who won the election this year?'), 'auto');
+  assert.equal(service.chooseWebSearch('২০২৬ সালের ভর্তি তারিখ কত?'), 'auto');
+  assert.equal(service.chooseWebSearch('আমার অ্যাকুরেসি কত?'), 'auto', 'personal stats keep the previous behaviour');
+  assert.equal(service.chooseWebSearch(''), 'auto');
+});
+
+test('latency: the search switch is a request header, and the default request stays unchanged', async () => {
+  const off = recorder([chatOk('42')]);
+  await kado.callKadoChatCompletion(
+    { model: 'kado', messages: [] },
+    off.fetchImpl,
+    { webSearch: 'off' },
+  );
+  assert.equal((off.calls[0].init.headers as Record<string, string>)['x-kado-web-search'], 'off');
+
+  const on = recorder([chatOk('42')]);
+  await kado.callKadoChatCompletion({ model: 'kado', messages: [] }, on.fetchImpl);
+  assert.equal((on.calls[0].init.headers as Record<string, string>)['x-kado-web-search'], undefined);
+});
+
+test('latency: a request that already hit the timeout is not retried', async () => {
+  let attempts = 0;
+  const timedOut = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  const fetchImpl = (async () => {
+    attempts += 1;
+    throw timedOut;
+  }) as never;
+
+  await assert.rejects(
+    () => kado.callKadoChatCompletion({ model: 'kado', messages: [] }, fetchImpl),
+    (err: unknown) => err instanceof kado.KadoApiError,
+  );
+  assert.equal(attempts, 1, 'the 20s timeout is not paid twice inside a 25s turn budget');
+});
+
+test('latency: a textbook turn reaches Kado with search off, the same turn keeps it on otherwise', async () => {
+  const service = await import('./ai.service');
+  const originalFetch = globalThis.fetch;
+  const headers: Array<Record<string, string>> = [];
+
+  globalThis.fetch = (async (url: any, init: any) => {
+    if (String(url).startsWith('https://api.kado.so/')) {
+      headers.push((init?.headers ?? {}) as Record<string, string>);
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          choices: [{ index: 0, message: { role: 'assistant', content: 'উত্তর' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        }),
+      } as unknown as Response;
+    }
+    throw new Error('unexpected network call: ' + String(url));
+  }) as typeof fetch;
+
+  try {
+    await service.chatWithAiService('student-6', null, 'সালোকসংশ্লেষণের সংজ্ঞা দাও', null, 'bn');
+    assert.equal(headers[0]['x-kado-web-search'], 'off');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

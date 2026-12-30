@@ -186,6 +186,26 @@ const describeImageRejection = (reason: ChatImageRejection, language: 'en' | 'bn
   return en ? 'That image could not be sent. Please try again.' : 'ছবিটি পাঠানো যায়নি। আবার চেষ্টা করো।';
 };
 
+/**
+ * Web search is the slowest part of a turn, so it is switched off for the
+ * questions that never need it: definitions, formulas, derivations and other
+ * stable textbook material. Anything that could depend on current information
+ * (results, dates, prices, news, admissions) keeps search available exactly as
+ * before, and so does every message these patterns do not recognise.
+ */
+const NEEDS_CURRENT_INFO = /\b(latest|current|currently|today|tonight|yesterday|tomorrow|this\s+(year|month|week)|recent|recently|news|new\s+\w+|updated?|price|rate|cost|salary|admission|deadline|results?|routine|schedule|winner|won|election|budget|20[2-3]\d)\b/i;
+const NEEDS_CURRENT_INFO_BN = /(আজ|এই\s*বছর|এ\s*বছর|সাম্প্রতিক|খবর|দাম|ভর্তি|রেজাল্ট|ফলাফল|তারিখ|সময়সূচি|সূচি|বাজেট|নির্বাচন|হালনাগাদ|সর্বশেষ)/;
+const STABLE_KNOWLEDGE = /\b(definition|define|what\s+is|what\s+are|what\s+does|difference\s+between|explain|derivation|derive|prove|formula|solve|calculate|meaning\s+of|why\s+does|how\s+does|example\s+of|chapter)\b/i;
+const STABLE_KNOWLEDGE_BN = /(সংজ্ঞা|কাকে\s*বলে|ব্যাখ্যা|পার্থক্য|সূত্র|প্রমাণ|সমাধান|উদাহরণ|অধ্যায়|অধ্যায়)/;
+
+export const chooseWebSearch = (message: string): 'auto' | 'off' => {
+  const text = message.trim();
+  if (text.length === 0) return 'auto';
+  if (NEEDS_CURRENT_INFO.test(text) || NEEDS_CURRENT_INFO_BN.test(text)) return 'auto';
+  if (STABLE_KNOWLEDGE.test(text) || STABLE_KNOWLEDGE_BN.test(text)) return 'off';
+  return 'auto';
+};
+
 export const chatWithAiService = async (
   userId: string,
   sessionId: string | null,
@@ -217,53 +237,58 @@ export const chatWithAiService = async (
     subjectId.trim().length <= MAX_CHAT_ID_LENGTH
       ? subjectId.trim()
       : null;
-  let subjectData: { name_en?: string | null; name_bn?: string | null } | null = null;
-  if (safeSubjectId !== null) {
-    const { data } = await supabase
-      .from('subjects')
-      .select('name_en, name_bn')
-      .eq('id', safeSubjectId)
-      .single();
-    subjectData = data ?? null;
-  }
-  const subject = resolveChatSubject(safeSubjectId, subjectData, language);
-  const hasSubject = subject.subjectId !== null;
-  const subjectName = subject.subjectName;
-
-  const config = await getAiConfigService();
-
-  // Session ownership: a sessionId only counts when it belongs to this user. Otherwise start fresh
-  // (never read or write another student's session).
-  let activeSessionId: string | null = null;
-  let history: { role: 'user' | 'assistant'; content: string }[] = [];
   const safeSessionId =
     typeof sessionId === 'string' &&
     sessionId.trim().length > 0 &&
     sessionId.trim().length <= MAX_CHAT_ID_LENGTH
       ? sessionId.trim()
       : null;
-  if (safeSessionId) {
-    const { data: owned } = await supabase
-      .from('ai_chat_sessions')
-      .select('id')
-      .eq('id', safeSessionId)
-      .eq('user_id', userId)
-      .maybeSingle();
-    if (owned) {
-      activeSessionId = owned.id;
-      const { data: rows, error: histError } = await supabase
-        .from('ai_chat_messages')
-        .select('role, content')
-        .eq('session_id', activeSessionId)
-        .order('created_at', { ascending: false })
-        .order('id', { ascending: false })
-        .limit(10);
-      if (histError) logger.error('Error loading AI chat history:', histError);
-      history = [...(rows ?? [])]
-        .reverse()
-        .filter((r) => r.role === 'user' || r.role === 'assistant')
-        .map((r) => ({ role: r.role as 'user' | 'assistant', content: String(r.content ?? '') }));
-    }
+
+  // Three independent reads before the model call: the subject name, the active
+  // system prompt and the session's ownership. Running them one after another
+  // added a round trip each to every reply, so they go together.
+  const [subjectResult, config, ownedSession] = await Promise.all([
+    safeSubjectId !== null
+      ? supabase.from('subjects').select('name_en, name_bn').eq('id', safeSubjectId).single()
+      : Promise.resolve({ data: null }),
+    getAiConfigService(),
+    safeSessionId
+      ? supabase
+          .from('ai_chat_sessions')
+          .select('id, subject_id')
+          .eq('id', safeSessionId)
+          .eq('user_id', userId)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+  const subjectData = (subjectResult?.data ?? null) as
+    | { name_en?: string | null; name_bn?: string | null }
+    | null;
+  const subject = resolveChatSubject(safeSubjectId, subjectData, language);
+  const hasSubject = subject.subjectId !== null;
+  const subjectName = subject.subjectName;
+
+  // Session ownership: a sessionId only counts when it belongs to this user. Otherwise start fresh
+  // (never read or write another student's session).
+  let activeSessionId: string | null = null;
+  let history: { role: 'user' | 'assistant'; content: string }[] = [];
+  const ownedRow = (ownedSession?.data ?? null) as { id: string; subject_id?: string | null } | null;
+  if (ownedRow) {
+    activeSessionId = ownedRow.id;
+    const { data: rows, error: histError } = await supabase
+      .from('ai_chat_messages')
+      .select('role, content')
+      .eq('session_id', activeSessionId)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      // Eight messages (four exchanges) is what the agent forwards anyway; the
+      // rest was fetched, trimmed and paid for as prompt tokens.
+      .limit(8);
+    if (histError) logger.error('Error loading AI chat history:', histError);
+    history = [...(rows ?? [])]
+      .reverse()
+      .filter((r) => r.role === 'user' || r.role === 'assistant')
+      .map((r) => ({ role: r.role as 'user' | 'assistant', content: String(r.content ?? '') }));
   }
 
   try {
@@ -281,6 +306,7 @@ export const chatWithAiService = async (
       baseSystemPrompt: config.system_prompt,
       subjectHint: subject.subjectName ? 'The currently selected subject is ' + subject.subjectName : null,
       images: imageDataUrls,
+      ...(chooseWebSearch(trimmedMessage) === 'off' ? { webSearch: 'off' as const } : {}),
     });
     if (!result.reply.trim()) throw new Error('Empty AI reply');
 
@@ -297,25 +323,38 @@ export const chatWithAiService = async (
         .single();
       if (sessError) logger.error('Error creating AI chat session:', sessError);
       if (newSession) activeSessionId = newSession.id;
-    } else if (subject.subjectId) {
-      await supabase.from('ai_chat_sessions')
-        .update({ subject_id: subject.subjectId, last_active_at: new Date().toISOString() })
-        .eq('id', activeSessionId)
-        .eq('user_id', userId);
     }
 
+    // The writes after an answer are independent: the session touch and the
+    // message insert run together instead of one after the other.
+    const writes: Promise<unknown>[] = [];
     if (activeSessionId) {
-      await supabase.from('ai_chat_messages').insert([
-        { session_id: activeSessionId, content: historyMessage, role: 'user' },
-        {
-          session_id: activeSessionId,
-          content: result.reply,
-          role: 'assistant',
-          prompt_tokens: usage?.promptTokenCount || 0,
-          completion_tokens: usage?.candidatesTokenCount || 0,
-        },
-      ]);
+      writes.push(
+        Promise.resolve(supabase.from('ai_chat_messages').insert([
+          { session_id: activeSessionId, content: historyMessage, role: 'user' },
+          {
+            session_id: activeSessionId,
+            content: result.reply,
+            role: 'assistant',
+            prompt_tokens: usage?.promptTokenCount || 0,
+            completion_tokens: usage?.candidatesTokenCount || 0,
+          },
+        ])),
+      );
+      // A fresh session already carries this subject, so it is only written
+      // when the student switched subject inside an existing chat.
+      if (ownedRow && subject.subjectId && ownedRow.subject_id !== subject.subjectId) {
+        writes.push(
+          Promise.resolve(
+            supabase.from('ai_chat_sessions')
+              .update({ subject_id: subject.subjectId, last_active_at: new Date().toISOString() })
+              .eq('id', activeSessionId)
+              .eq('user_id', userId),
+          ),
+        );
+      }
     }
+    await Promise.all(writes);
 
     return { reply: result.reply, sessionId: activeSessionId };
   } catch (err: unknown) {

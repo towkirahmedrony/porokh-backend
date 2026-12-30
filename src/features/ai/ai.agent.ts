@@ -18,6 +18,12 @@ export interface AgentModelRequest {
   contents: AgentContent[];
   /** Present normally; omitted on the final no-tools turn. */
   tools?: FunctionDeclaration[];
+  /**
+   * 'off' asks the provider to skip its built-in web search for this turn.
+   * Used for stable textbook questions, where a search round trip only adds
+   * latency; omitted means search stays available and the model decides.
+   */
+  webSearch?: 'off';
 }
 export interface AgentModelResponse {
   text: () => string;
@@ -121,6 +127,8 @@ export interface AgentTurnDeps {
   tools?: FunctionDeclaration[];
   /** Validated data URLs of the student's images for this turn. */
   images?: string[];
+  /** 'off' when the question needs no web search (see chooseWebSearch in ai.service). */
+  webSearch?: 'off';
 }
 export interface AgentTurnResult {
   reply: string;
@@ -164,7 +172,12 @@ export const runAgentTurn = async (deps: AgentTurnDeps, limits: Partial<AgentLim
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new AgentTimeoutError();
     const resp = await withTimeout(
-      deps.model.generateContent({ systemInstruction, contents, ...(withTools ? { tools: declarations } : {}) }),
+      deps.model.generateContent({
+        systemInstruction,
+        contents,
+        ...(withTools ? { tools: declarations } : {}),
+        ...(deps.webSearch === 'off' ? { webSearch: 'off' as const } : {}),
+      }),
       remaining,
     );
     if (resp.usageMetadata) lastUsage = resp.usageMetadata;

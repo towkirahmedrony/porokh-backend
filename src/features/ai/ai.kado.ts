@@ -18,9 +18,20 @@ const KADO_MODEL = 'kado';
 const REQUEST_TIMEOUT_MS = 20_000;
 /** Upstream 5xx: two retries with 1s then 2s backoff, then give up. Never a loop. */
 const MAX_RETRIES = 2;
+
 const BACKOFF_MS = [1_000, 2_000];
 /** A 429 asking us to wait longer than this is reported to the student instead of retried. */
 const MAX_HONORED_RETRY_AFTER_SECONDS = 2;
+
+/** Per-request switches Kado exposes as headers, not body fields. */
+export interface KadoRequestOptions {
+  /**
+   * 'off' sends `x-kado-web-search: off`, so the model answers from knowledge
+   * instead of spending a search round trip on a stable textbook question.
+   * Omitted means search stays available and the model decides.
+   */
+  webSearch?: 'off';
+}
 
 export class KadoApiError extends Error {
   readonly status: number;
@@ -106,6 +117,7 @@ const isQuotaExhausted = (code: string | undefined): boolean =>
 export const callKadoChatCompletion = async (
   body: Record<string, unknown>,
   fetchImpl: FetchLike = fetch as unknown as FetchLike,
+  opts: KadoRequestOptions = {},
 ): Promise<Record<string, unknown>> => {
   let retriesUsed = 0;
 
@@ -117,13 +129,17 @@ export const callKadoChatCompletion = async (
         headers: {
           Authorization: `Bearer ${getKadoApiKey()}`,
           'Content-Type': 'application/json',
+          ...(opts.webSearch === 'off' ? { 'x-kado-web-search': 'off' } : {}),
         },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
-    } catch {
-      // Transport failure or timeout: transient, retry with backoff.
-      if (retriesUsed < MAX_RETRIES) {
+    } catch (err) {
+      // A request that already burned the whole timeout is not a quick
+      // transport blip: retrying it waits the same 20s again while the agent
+      // deadline (25s) is already gone, so report the failure instead.
+      const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      if (!timedOut && retriesUsed < MAX_RETRIES) {
         await delay(BACKOFF_MS[retriesUsed]);
         retriesUsed += 1;
         continue;
@@ -324,7 +340,11 @@ export const createKadoAgentModel = (opts: {
     };
     if (req.tools && req.tools.length > 0) body.tools = toKadoTools(req.tools);
 
-    const data = await callKadoChatCompletion(body, opts.fetchImpl);
+    const data = await callKadoChatCompletion(
+      body,
+      opts.fetchImpl,
+      req.webSearch === 'off' ? { webSearch: 'off' } : {},
+    );
     const choices = data.choices as Array<{ message?: Record<string, unknown> }> | undefined;
     const message = choices?.[0]?.message ?? {};
     const rawCalls = Array.isArray(message.tool_calls) ? (message.tool_calls as KadoToolCall[]) : [];
