@@ -148,10 +148,10 @@ pg_cron is present in the repository.
 
 ## 5. Legacy backend deployment (deprecation plan)
 
-`https://parapoth-backend.onrender.com/api/v1` is still live and serves
+The legacy backend deployment is still live and serves
 `versionName 1.0.5` (`versionCode 10005`) from the older Supabase project
 `pbswsbfcmztmbcqnuqny`. It is **not** referenced by the current 1.0.6 app or
-the admin panel (both point at `https://porokhbd.onrender.com`).
+the admin panel (both point at the current production API).
 
 Signal to check before shutting it down (Supabase dashboard of the old project):
 

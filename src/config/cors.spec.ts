@@ -22,17 +22,6 @@ test('Capacitor WebView origins are always allowed', () => {
   assert.ok(origins.includes('capacitor://localhost'));
 });
 
-test('deployed Firebase origins are allowed in production', () => {
-  const origins = buildAllowedOrigins({ clientUrl: '', nodeEnv: 'production' });
-  for (const origin of [
-    'https://parapothexam.web.app',
-    'https://parapothexam.firebaseapp.com',
-    'https://parapoth-studio.web.app',
-  ]) {
-    assert.ok(origins.includes(origin), `${origin} must stay allowed`);
-  }
-});
-
 test('admin panel origin on Cloudflare Pages is allowed in production', () => {
   const origins = buildAllowedOrigins({ clientUrl: '', nodeEnv: 'production' });
   assert.ok(origins.includes('https://porokh-admin.pages.dev'));
@@ -41,13 +30,6 @@ test('admin panel origin on Cloudflare Pages is allowed in production', () => {
 test('the production student website is allowed in production', () => {
   const origins = buildAllowedOrigins({ clientUrl: '', nodeEnv: 'production' });
   assert.ok(origins.includes('https://porokh.pages.dev'));
-});
-
-test('client demo deployment origins are allowed in production', () => {
-  const origins = buildAllowedOrigins({ clientUrl: '', nodeEnv: 'production' });
-  for (const origin of ['https://parapoth.vercel.app', 'https://parapoth-porokhbd.vercel.app']) {
-    assert.ok(origins.includes(origin), `${origin} must stay allowed`);
-  }
 });
 
 test('local development origins never widen the production allowlist', () => {
@@ -97,7 +79,6 @@ test('all three reported production origins pass the middleware', async () => {
     'https://localhost',
     'capacitor://localhost',
     'https://porokh.pages.dev',
-    'https://parapothexam.web.app',
   ]) {
     const result = await resolveOrigin(options, origin);
     assert.equal(result.allowed, true, `${origin} must pass preflight`);

@@ -17,24 +17,8 @@ export const CAPACITOR_ORIGINS = ['https://localhost', 'capacitor://localhost'] 
 export const PRODUCTION_WEB_ORIGINS = [DEFAULT_PUBLIC_WEB_URL] as const;
 
 /**
- * Deployed browser origins come from the two Firebase Hosting projects in the
- * client repositories: the user app (.firebaserc project `parapothexam`) and
- * the admin panel (hosting target `admin` -> site `parapoth-studio`). Firebase
- * serves every site on both `<site>.web.app` and `<project>.firebaseapp.com`.
- * Any additional deployment (Vercel preview, custom domain) belongs in
- * CLIENT_URL instead of this list.
- */
-export const FIREBASE_HOSTING_ORIGINS = [
-  'https://parapothexam.web.app',
-  'https://parapothexam.firebaseapp.com',
-  'https://parapoth-studio.web.app',
-] as const;
-
-/**
- * The admin panel origin. It moved from Firebase Hosting (target 'admin' ->
- * 'parapoth-studio') to Cloudflare Pages on 2026-12-21, so the new origin has
- * to pass the same preflight. Preview deployments and custom domains belong in
- * CLIENT_URL instead of this list.
+ * The admin panel origin (Cloudflare Pages). Preview deployments and custom
+ * domains belong in CLIENT_URL instead of this list.
  */
 export const ADMIN_PANEL_ORIGINS = ['https://porokh-admin.pages.dev'] as const;
 
@@ -45,17 +29,6 @@ export const ADMIN_PANEL_ORIGINS = ['https://porokh-admin.pages.dev'] as const;
  * CLIENT_URL rather than here.
  */
 export const MARKETING_ORIGINS = ['https://proshno-nu.vercel.app'] as const;
-
-/**
- * The white-label client demo of the student web app. It is a Vercel
- * deployment of the same client, pointed at this API, so its origin has to
- * pass the preflight. Any further deployment belongs in CLIENT_URL instead of
- * this list.
- */
-export const CLIENT_DEMO_ORIGINS = [
-  'https://parapoth.vercel.app',
-  'https://parapoth-porokhbd.vercel.app',
-] as const;
 
 /** Local tooling only: these must never widen the production allowlist. */
 export const LOCAL_DEV_ORIGINS = [
@@ -96,10 +69,8 @@ export const buildAllowedOrigins = ({
   const origins = [
     ...CAPACITOR_ORIGINS,
     ...PRODUCTION_WEB_ORIGINS,
-    ...FIREBASE_HOSTING_ORIGINS,
     ...ADMIN_PANEL_ORIGINS,
     ...MARKETING_ORIGINS,
-    ...CLIENT_DEMO_ORIGINS,
     ...parseClientUrls(clientUrl),
   ];
 

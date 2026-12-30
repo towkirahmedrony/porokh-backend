@@ -28,7 +28,7 @@ of Supabase (service-role client, created once at module load).
 ## 2. Measured numbers
 
 Measured from the test device (Android/Termux, mobile data, Dhaka) against the
-deployed service `parapoth-backend.onrender.com`, which fronts Supabase
+deployed API, which fronts Supabase
 `pbswsbfcmztmbcqnuqny` (ap-south-1, Mumbai). Cold/warm counts are as observed;
 nothing here is a simulated number.
 
