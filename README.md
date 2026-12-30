@@ -26,7 +26,9 @@ development and never commit the result.
 | `FIREBASE_*` | Firebase Admin credentials for push notifications. |
 | `CLOUDINARY_*` | Media uploads. |
 | `SMTP_EMAIL`, `SMTP_PASSWORD` | Outbound email. |
-| `GEMINI_API_KEY` | Student AI Assistant (tutor chat and explanations). |
+| `KADO_API_KEY` | Kado, the only AI provider for the student Exam Assistant. |
+| `KADO_IDENTIFIER_SECRET` | Server-side HMAC secret for the per-student `safety_identifier` (empty = `KADO_API_KEY`). |
+| `GEMINI_API_KEY` | Embedding fallback only when `GEMINI_EMBEDDING_API_KEY` is empty. |
 | `GEMINI_EMBEDDING_API_KEY` | Question embeddings. |
 | `EXTRACTION_GEMINI_API_KEY` | AI Question Importer extraction, from its own Google Cloud project. |
 | `EXTRACTION_GEMINI_MODEL` | Optional extraction model override (default `gemini-3.8-flash`). |
@@ -34,13 +36,56 @@ development and never commit the result.
 
 ### AI provider isolation
 
-Two Gemini credentials exist and they are never interchangeable:
+The student Exam Assistant (tutor chat and question explanations) runs on
+**Kado only** — `POST https://api.kado.so/v1/chat/completions`, model `kado` —
+through `features/ai/ai.kado.ts`. Gemini is never a fallback for it: a Kado
+failure returns an error to the student instead of switching provider.
 
-- `GEMINI_API_KEY` serves the student AI Assistant and is read only by
-  `features/ai/ai.service.ts`.
+- `KADO_API_KEY` is read only by `features/ai/ai.kado.ts` and stays on the
+  server. It must never appear in `porokh`, `porokh-admin`, the APK or a
+  `VITE_` variable.
+- Every request carries a `safety_identifier`: HMAC-SHA256 of the authenticated
+  Supabase user id with `KADO_IDENTIFIER_SECRET` (`usr_` + 32 hex). No email,
+  phone number or raw user id is sent. Keep the secret fixed so one student
+  keeps one id across devices and sessions.
+- Built-in web search is **enabled** (no `x-kado-web-search` header): Kado's
+  model decides when a question needs current information. The system prompt in
+  `ai.agent.ts` keeps textbook explanations and static MCQs search-free, and asks
+  for real source URLs with no invented citations.
+- Images (question photos, MCQ screenshots, handwritten notes) travel as an
+  `image_url` content part holding an inline base64 data URL — the only format
+  Kado accepts; remote URLs are rejected. `features/ai/ai.images.ts` enforces
+  JPEG/PNG/WebP, magic bytes, 1 MB per image, 2 images per turn and the 2 MiB
+  request body cap before anything reaches Kado. The browser downscales large
+  photos to fit. Chat history stores the text plus an `[image]` marker, not the
+  photo.
 - `EXTRACTION_GEMINI_API_KEY` serves question extraction and is read only by
-  `features/ai/ai.extract.provider.ts`. It must come from a second Google Cloud
-  project so importer traffic cannot exhaust the assistant's quota.
+  `features/ai/ai.extract.provider.ts`. It must come from a separate Google
+  Cloud project so importer traffic cannot exhaust anything else.
+
+#### Kado error handling
+
+| Kado status | What the student gets |
+| --- | --- |
+| 400 | `400` — shorten the question and try again |
+| 401 / 403 | `503` — the key or workspace is wrong; never `401`, because the app signs a 401 out |
+| 413 | `413` — request too large |
+| 429 `workspace_daily_user_limit` | `429` — new students' daily slots are full, try after 00:00 UTC |
+| 429 `workspace_managed_allowance_reached` | `429` — managed service paused for today |
+| 429 daily/token quota | `429` — this student's daily limit is used up |
+| 429 rate/concurrency | `429` — too many questions at once; retried once when `Retry-After` is short |
+| 502 / 503 / timeout | one retry with 1 s then 2 s backoff, then `503` |
+
+Quota 429s are never retried and a long `Retry-After` is never waited out
+inside the request.
+
+#### Render
+
+Add `KADO_API_KEY` (and `KADO_IDENTIFIER_SECRET`) to the service's Environment
+in the Render dashboard, then redeploy; the build is still `npm run build`
+(`tsc`) and the start command `npm start`. A missing key surfaces as a `503`
+for students and a `Missing environment variable: KADO_API_KEY` line in the
+server log — there is no fallback provider.
 
 When the extraction key is missing the endpoint answers `503` with
 `EXTRACTION_NOT_CONFIGURED`; it never borrows the assistant key. Extraction runs

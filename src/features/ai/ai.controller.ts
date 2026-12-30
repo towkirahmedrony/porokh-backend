@@ -26,15 +26,17 @@ export const syncVectorIndex = catchAsync(async (req: Request, res: Response) =>
 });
 
 export const chatWithAI = catchAsync(async (req: Request, res: Response) => {
-  const { message, sessionId, subjectId, lang } = req.body;
+  const { message, sessionId, subjectId, lang, images } = req.body;
   const userId = (req as any).user.id;
-  
+
   const trimmedMessage = typeof message === 'string' ? message.trim() : '';
-  if (!trimmedMessage) {
+  // A photo with no caption is a valid question; the service validates the images.
+  const hasImages = Array.isArray(images) && images.length > 0;
+  if (!trimmedMessage && !hasImages) {
     return sendResponse(res, 400, false, 'Message is required');
   }
 
-  const result = await chatWithAiService(userId, sessionId, message, subjectId, lang);
+  const result = await chatWithAiService(userId, sessionId, message, subjectId, lang, images);
   sendResponse(res, 200, true, 'AI response generated', result);
 });
 

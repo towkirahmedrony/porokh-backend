@@ -59,7 +59,7 @@ const turn = (over: Partial<Parameters<typeof agent.runAgentTurn>[0]>, executeTo
   history: [],
   message: 'how am I doing?',
   language: 'en' as const,
-  baseSystemPrompt: 'You are ParaSathi AI.',
+  baseSystemPrompt: 'You are Piku.',
   ...over,
 });
 
