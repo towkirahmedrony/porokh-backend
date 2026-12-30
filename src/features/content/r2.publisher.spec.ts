@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   isPubliclyCacheable,
   revisionOf,
+  sanitizeComprehension,
   sanitizeQuestionOptions,
 } from './r2.payload';
 
@@ -72,6 +73,29 @@ test('an option flagged both ways is treated as correct once', () => {
     { id: 'a', isCorrect: true, is_correct: true },
   ]);
   assert.deepEqual(correctOptionIds, ['a']);
+});
+
+test('a stimulus is published as its text and image only', () => {
+  const passage = sanitizeComprehension({
+    id: 'c1',
+    body: 'When we think of intelligent members of the animal kingdom...',
+    sequence: 3,
+    media_id: 'm1',
+    media_library: { id: 'm1', file_name: 'x.png', file_type: 'image/png', file_url: 'https://cdn/x.png' },
+  });
+
+  assert.deepEqual(passage, {
+    id: 'c1',
+    body: 'When we think of intelligent members of the animal kingdom...',
+    image_url: 'https://cdn/x.png',
+  });
+  assert.equal(JSON.stringify(passage).includes('file_name'), false);
+});
+
+test('a stimulus with no text and no image is dropped', () => {
+  assert.equal(sanitizeComprehension({ id: 'c1', body: '   ' }), null);
+  assert.equal(sanitizeComprehension(null), null);
+  assert.equal(sanitizeComprehension({ body: 'no id' }), null);
 });
 
 test('the revision changes when any field of the payload changes', () => {

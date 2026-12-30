@@ -13,6 +13,7 @@ import {
   isPubliclyCacheable,
   revisionOf,
   sanitizeBody,
+  sanitizeComprehension,
   sanitizeQuestionOptions,
   type AnyRecord,
   type ContentPaperMeta,
@@ -121,7 +122,7 @@ export const buildContentPaper = async (
     const { data, error } = await supabase
       .from('questions')
       .select(
-        'id, type, difficulty_level, source_type, tags, exam_references, subject_id, chapter_id, topic_id, total_attempts, correct_attempts, created_at, body, options, explanation'
+        'id, type, difficulty_level, source_type, tags, exam_references, subject_id, chapter_id, topic_id, total_attempts, correct_attempts, created_at, body, options, explanation, comprehension_id, comprehension:comprehensions!questions_comprehension_id_fkey(id, body, media_id, media_library!comprehensions_media_id_fkey(file_url))'
       )
       .in('id', part)
       .eq('status', 'published')
@@ -216,6 +217,11 @@ export const buildContentPaper = async (
       body: sanitizeBody(question.body),
       options,
       explanation: question.explanation ?? null,
+      // The shared passage a question belongs to. Premium questions never
+      // reach this point (they are dropped above), so a stimulus cannot carry
+      // a passage out of a locked paper.
+      comprehension_id: asString(question.comprehension_id),
+      comprehension: sanitizeComprehension(question.comprehension),
       subjects: focus(subject),
       chapters: focus(chapter),
       topics: focus(topic),

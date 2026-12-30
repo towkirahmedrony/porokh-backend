@@ -126,6 +126,30 @@ export const sanitizeQuestionOptions = (
   return { options: safe, correctOptionIds: correct };
 };
 
+/**
+ * A shared passage, in the same `{ id, body, image_url }` shape the student
+ * reader RPC returns. `media_library.file_url` is the only media field that is
+ * published: the library row itself never leaves the database.
+ */
+export const sanitizeComprehension = (comprehension: unknown): AnyRecord | null => {
+  const record = comprehension && typeof comprehension === 'object' ? (comprehension as AnyRecord) : null;
+  if (!record) return null;
+
+  const id = asString(record.id);
+  const body = typeof record.body === 'string' && record.body.trim() ? record.body : null;
+  const media = record.media_library && typeof record.media_library === 'object'
+    ? (record.media_library as AnyRecord)
+    : null;
+  const imageUrl = asString(media?.file_url);
+
+  if (!id || (!body && !imageUrl)) return null;
+
+  const entry: AnyRecord = { id };
+  if (body) entry.body = body;
+  if (imageUrl) entry.image_url = imageUrl;
+  return entry;
+};
+
 export const sanitizeBody = (body: unknown): AnyRecord => {
   const record = body && typeof body === 'object' ? (body as AnyRecord) : {};
   const entry: AnyRecord = {};
