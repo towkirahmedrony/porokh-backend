@@ -1238,6 +1238,13 @@ export class ExamAdminService {
       }
     }
 
+    // Created and published in one call is still a publish: the static content
+    // cache is written here because this path does not go through togglePublish.
+    // Best-effort, like every other publish call.
+    if (parsed.is_published) {
+      await publishPaperToContentCache(paperId);
+    }
+
     logger.info('[exam-admin] exam created', {
       paperId,
       adminId: adminId ?? null,
