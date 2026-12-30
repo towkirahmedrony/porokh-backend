@@ -31,6 +31,15 @@ export interface KadoRequestOptions {
    * Omitted means search stays available and the model decides.
    */
   webSearch?: 'off';
+  /** Aborted when the student stops generating or the client disconnects. */
+  signal?: AbortSignal;
+}
+
+export class KadoRequestAbortedError extends Error {
+  constructor(message = 'Kado request aborted by the client') {
+    super(message);
+    this.name = 'KadoRequestAbortedError';
+  }
 }
 
 export class KadoApiError extends Error {
@@ -93,6 +102,19 @@ type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** The 20s upstream timeout plus an optional caller abort (client stop). */
+const combineSignals = (signal?: AbortSignal): AbortSignal => {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  if (!signal) return timeout;
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any([timeout, signal]);
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal.aborted) controller.abort();
+  else signal.addEventListener('abort', abort, { once: true });
+  timeout.addEventListener('abort', abort, { once: true });
+  return controller.signal;
+};
+
 const parseRetryAfterSeconds = (value: string | null | undefined): number | undefined => {
   if (!value) return undefined;
   const seconds = Number(value);
@@ -132,9 +154,10 @@ export const callKadoChatCompletion = async (
           ...(opts.webSearch === 'off' ? { 'x-kado-web-search': 'off' } : {}),
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: combineSignals(opts.signal),
       });
     } catch (err) {
+      if (opts.signal?.aborted) throw new KadoRequestAbortedError();
       // A request that already burned the whole timeout is not a quick
       // transport blip: retrying it waits the same 20s again while the agent
       // deadline (25s) is already gone, so report the failure instead.
@@ -172,6 +195,219 @@ export const callKadoChatCompletion = async (
     }
 
     throw new KadoApiError(message, response.status, { code, retryAfterSeconds });
+  }
+};
+
+export interface KadoStreamResult {
+  text: string;
+  toolCalls: Array<{ id?: string; name: string; args: Record<string, unknown> }>;
+  usage: { promptTokenCount: number; candidatesTokenCount: number; totalTokenCount: number };
+  aborted: boolean;
+  /** The stream ended (not a client abort) without a [DONE] marker. */
+  interrupted?: boolean;
+}
+
+const MAX_SSE_LINE_LENGTH = 512_000;
+
+const readStreamUsage = (usage: unknown): KadoStreamResult['usage'] => {
+  const source = (usage ?? {}) as Record<string, unknown>;
+  const read = (field: string): number =>
+    typeof source[field] === 'number' ? (source[field] as number) : 0;
+  return {
+    promptTokenCount: read('prompt_tokens'),
+    candidatesTokenCount: read('completion_tokens'),
+    totalTokenCount: read('total_tokens'),
+  };
+};
+
+/**
+ * Streams one Chat Completions turn over SSE. Retries only before a stream
+ * opens; once text is arriving, a dropped connection keeps the partial text
+ * and reports an interruption instead of replaying the question (which would
+ * spend the student's quota twice).
+ */
+export const streamKadoChatCompletion = async (
+  body: Record<string, unknown>,
+  opts: {
+    signal?: AbortSignal;
+    fetchImpl?: FetchLike;
+    webSearch?: 'off';
+    onDelta?: (text: string) => void;
+  } = {},
+): Promise<KadoStreamResult> => {
+  const fetchImpl = opts.fetchImpl ?? (fetch as unknown as FetchLike);
+  let retriesUsed = 0;
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${getKadoApiKey()}`,
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+    ...(opts.webSearch === 'off' ? { 'x-kado-web-search': 'off' } : {}),
+  };
+
+  for (;;) {
+    let response: Response;
+    try {
+      response = await fetchImpl(KADO_CHAT_COMPLETIONS_URL, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...body, stream: true }),
+        signal: combineSignals(opts.signal),
+      });
+    } catch (err) {
+      if (opts.signal?.aborted) throw new KadoRequestAbortedError();
+      const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      if (!timedOut && retriesUsed < MAX_RETRIES) {
+        await delay(BACKOFF_MS[retriesUsed]);
+        retriesUsed += 1;
+        continue;
+      }
+      throw new KadoApiError('Kado request failed before a response arrived', 0);
+    }
+
+    if (!response.ok) {
+      const errorBody = (await response.json().catch(() => null)) as KadoErrorBody | null;
+      const code = errorBody?.error?.code;
+      const message = errorBody?.error?.message || `Kado request failed with status ${response.status}`;
+      const retryAfterSeconds = parseRetryAfterSeconds(response.headers?.get?.('retry-after'));
+      const retryable =
+        response.status >= 500 ||
+        (response.status === 429 &&
+          !isQuotaExhausted(code) &&
+          (retryAfterSeconds ?? 0) <= MAX_HONORED_RETRY_AFTER_SECONDS);
+      if (retryable && retriesUsed < MAX_RETRIES) {
+        const waitMs = retryAfterSeconds !== undefined ? retryAfterSeconds * 1000 : BACKOFF_MS[retriesUsed];
+        retriesUsed += 1;
+        await delay(waitMs);
+        continue;
+      }
+      throw new KadoApiError(message, response.status, { code, retryAfterSeconds });
+    }
+
+    let text = '';
+    let usage: KadoStreamResult['usage'] = { promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 };
+    let buffer = '';
+    let sawDone = false;
+    const pendingCalls = new Map<number, { id?: string; name: string; arguments: string }>();
+    const readPendingCalls = () =>
+      [...pendingCalls.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, call]) => ({
+          ...(call.id ? { id: call.id } : {}),
+          name: call.name,
+          args: parseToolArgs(call.arguments),
+        }))
+        .filter((call) => call.name.length > 0);
+
+    const handleLine = (rawLine: string) => {
+      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+      if (!line.startsWith('data:')) return;
+      const data = line.slice(5).trim();
+      if (!data) return;
+      if (data === '[DONE]') {
+        sawDone = true;
+        return;
+      }
+      let payload: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(data);
+        if (!parsed || typeof parsed !== 'object') return;
+        payload = parsed as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      const choices = payload.choices as
+        | Array<{
+            delta?: {
+              content?: unknown;
+              tool_calls?: Array<{
+                index?: number;
+                id?: unknown;
+                function?: { name?: unknown; arguments?: unknown };
+              }>;
+            };
+          }>
+        | undefined;
+      const choice = choices?.[0]?.delta;
+      const delta = choice?.content;
+      if (typeof delta === 'string' && delta.length > 0) {
+        text += delta;
+        opts.onDelta?.(delta);
+      }
+      if (Array.isArray(choice?.tool_calls)) {
+        for (const [position, call] of choice.tool_calls.entries()) {
+          const index = typeof call?.index === 'number' ? call.index : position;
+          const entry = pendingCalls.get(index) ?? { name: '', arguments: '' };
+          if (typeof call?.id === 'string' && call.id) entry.id = call.id;
+          const fn = call?.function;
+          if (fn && typeof fn.name === 'string' && fn.name) entry.name = fn.name;
+          if (fn && typeof fn.arguments === 'string') entry.arguments += fn.arguments;
+          pendingCalls.set(index, entry);
+        }
+      }
+      if (payload.usage && typeof payload.usage === 'object') {
+        usage = readStreamUsage(payload.usage);
+      }
+    };
+
+    const consume = (chunk: string) => {
+      buffer += chunk;
+      if (buffer.length > MAX_SSE_LINE_LENGTH) {
+        throw new KadoApiError('Kado stream line exceeded the size limit', 502);
+      }
+      let newline = buffer.indexOf('\n');
+      while (newline !== -1 && !opts.signal?.aborted) {
+        handleLine(buffer.slice(0, newline));
+        buffer = buffer.slice(newline + 1);
+        newline = buffer.indexOf('\n');
+      }
+    };
+
+    const streamBody = response.body as ReadableStream<Uint8Array> | null;
+    if (streamBody && typeof streamBody.getReader === 'function') {
+      const reader = streamBody.getReader();
+      const decoder = new TextDecoder();
+      try {
+        for (;;) {
+          if (opts.signal?.aborted) {
+            await reader.cancel().catch(() => undefined);
+            return { text, usage, aborted: true, toolCalls: readPendingCalls() };
+          }
+          const { value, done } = await reader.read();
+          if (done) break;
+          consume(decoder.decode(value, { stream: true }));
+        }
+        consume(decoder.decode());
+        if (buffer) handleLine(buffer);
+      } catch (err) {
+        if (opts.signal?.aborted) {
+          // Stop the upstream model call right away; the reader may already be gone.
+          await reader.cancel().catch(() => undefined);
+          return { text, usage, aborted: true, toolCalls: readPendingCalls() };
+        }
+        if (err instanceof KadoApiError) throw err;
+        throw new KadoApiError('Kado stream was interrupted', 502);
+      }
+      if (opts.signal?.aborted) {
+        await reader.cancel().catch(() => undefined);
+      }
+      return {
+        text,
+        usage,
+        aborted: Boolean(opts.signal?.aborted),
+        interrupted: !opts.signal?.aborted && !sawDone,
+        toolCalls: readPendingCalls(),
+      };
+    }
+
+    const raw = await response.text();
+    for (const line of raw.split('\n')) handleLine(line);
+    return {
+      text,
+      usage,
+      aborted: Boolean(opts.signal?.aborted),
+      interrupted: !opts.signal?.aborted && !sawDone,
+      toolCalls: readPendingCalls(),
+    };
   }
 };
 
@@ -322,6 +558,27 @@ export const toKadoMessages = (req: AgentModelRequest): KadoMessage[] => {
   return messages;
 };
 
+const readKadoCompletion = (data: Record<string, unknown>): AgentModelResponse => {
+  const choices = data.choices as Array<{ message?: Record<string, unknown> }> | undefined;
+  const message = choices?.[0]?.message ?? {};
+  const rawCalls = Array.isArray(message.tool_calls) ? (message.tool_calls as KadoToolCall[]) : [];
+
+  const functionCalls: AgentFunctionCall[] = rawCalls
+    .map((call, index) => ({
+      id: typeof call?.id === 'string' && call.id ? call.id : `call_${index}`,
+      name: typeof call?.function?.name === 'string' ? call.function.name : '',
+      args: parseToolArgs(call?.function?.arguments),
+    }))
+    .filter((call) => call.name.length > 0);
+
+  const text = typeof message.content === 'string' ? message.content : '';
+  return {
+    text: () => text,
+    functionCalls: () => functionCalls,
+    usageMetadata: readUsage(data),
+  };
+};
+
 /**
  * Production adapter over Kado Chat Completions for the student agent loop.
  * Tool calls come back in OpenAI form and are mapped to the loop's shape.
@@ -340,31 +597,34 @@ export const createKadoAgentModel = (opts: {
     };
     if (req.tools && req.tools.length > 0) body.tools = toKadoTools(req.tools);
 
+    if (req.onDelta) {
+      const streamed = await streamKadoChatCompletion(body, {
+        fetchImpl: opts.fetchImpl,
+        ...(req.webSearch === 'off' ? { webSearch: 'off' as const } : {}),
+        ...(req.signal ? { signal: req.signal } : {}),
+        onDelta: req.onDelta,
+      });
+      return {
+        text: () => streamed.text,
+        functionCalls: () => streamed.toolCalls,
+        usageMetadata: {
+          promptTokenCount: streamed.usage.promptTokenCount,
+          candidatesTokenCount: streamed.usage.candidatesTokenCount,
+          totalTokenCount: streamed.usage.totalTokenCount,
+        },
+        ...(streamed.interrupted ? { interrupted: true } : {}),
+      };
+    }
+
     const data = await callKadoChatCompletion(
       body,
       opts.fetchImpl,
-      req.webSearch === 'off' ? { webSearch: 'off' } : {},
+      {
+        ...(req.webSearch === 'off' ? { webSearch: 'off' } : {}),
+        ...(req.signal ? { signal: req.signal } : {}),
+      },
     );
-    const choices = data.choices as Array<{ message?: Record<string, unknown> }> | undefined;
-    const message = choices?.[0]?.message ?? {};
-    const rawCalls = Array.isArray(message.tool_calls) ? (message.tool_calls as KadoToolCall[]) : [];
-
-    const functionCalls: AgentFunctionCall[] = rawCalls
-      .map((call, index) => ({
-        id: typeof call?.id === 'string' && call.id ? call.id : `call_${index}`,
-        name: typeof call?.function?.name === 'string' ? call.function.name : '',
-        args: parseToolArgs(call?.function?.arguments),
-      }))
-      .filter((call) => call.name.length > 0);
-
-    const text = typeof message.content === 'string' ? message.content : '';
-    const usage = (data.usage ?? {}) as { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
-
-    return {
-      text: () => text,
-      functionCalls: () => functionCalls,
-      usageMetadata: readUsage(data),
-    };
+    return readKadoCompletion(data);
   },
 });
 

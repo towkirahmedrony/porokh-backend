@@ -2,10 +2,12 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import { supabase } from '../../config/supabase';
 import logger from '../../lib/utils/logger';
 import { parseLanguage } from '../../lib/utils/language';
-import { AgentTimeoutError, runAgentTurn } from './ai.agent';
+import { AgentAbortedError, AgentTimeoutError, runAgentTurn } from './ai.agent';
 import { defaultToolRegistry } from './ai.agent.tools';
 import { KadoApiError, createKadoAgentModel, deriveSafetyIdentifier, runKadoChatCompletion } from './ai.kado';
 import { MAX_CHAT_IMAGES, parseChatImages, type ChatImageRejection } from './ai.images';
+import { destroyChatImages, uploadChatImages, type StoredChatImage } from './ai.chat.images';
+import type { Json } from '../../types/database.type';
 
 // Missing Utils implemented locally
 const isNonEmptyString = (text: any): text is string => typeof text === 'string' && text.trim().length > 0;
@@ -206,6 +208,17 @@ export const chooseWebSearch = (message: string): 'auto' | 'off' => {
   return 'auto';
 };
 
+export interface ChatWithAiOptions {
+  /** Aborted when the student stops generating or the HTTP client disconnects. */
+  signal?: AbortSignal;
+  /** Receives streamed text chunks of the final answer. */
+  onDelta?: (text: string) => void;
+  /** Called as soon as the active session id is known. */
+  onSession?: (sessionId: string) => void;
+  /** Called when a streamed reply stops before the provider finishes it. */
+  onInterrupted?: () => void;
+}
+
 export const chatWithAiService = async (
   userId: string,
   sessionId: string | null,
@@ -213,6 +226,7 @@ export const chatWithAiService = async (
   subjectId?: string | null,
   requestedLanguage?: unknown,
   images?: unknown,
+  options: ChatWithAiOptions = {},
 ) => {
   const trimmedMessage = typeof message === 'string' ? message.trim() : '';
   const parsedImages = parseChatImages(images);
@@ -228,8 +242,11 @@ export const chatWithAiService = async (
   // Bengali script in the message wins over an explicit 'en' hint; otherwise the requested/default language applies.
   const language = /[\u0980-\u09FF]/.test(trimmedMessage) ? 'bn' : parseLanguage(requestedLanguage);
   const imageDataUrls = parsedImages.images.map((image) => image.dataUrl);
-  // Images are read in the turn they arrive; history keeps text only (Kado has no
-  // remote image URLs, so an old photo could not be re-sent anyway).
+  // An image-only message is stored as a marker ([ছবি]/[image]); the model must
+  // never see it as the question text, or it answers the marker instead.
+  const modelMessage = trimmedMessage || ' ';
+  // Kado receives the validated inline data URL in this turn; the durable
+  // Cloudinary URL is stored on the message row so history can render it later.
   const historyMessage = trimmedMessage || (language === 'en' ? '[image]' : '[ছবি]');
   const safeSubjectId =
     typeof subjectId === 'string' &&
@@ -270,15 +287,13 @@ export const chatWithAiService = async (
 
   // Session ownership: a sessionId only counts when it belongs to this user. Otherwise start fresh
   // (never read or write another student's session).
-  let activeSessionId: string | null = null;
   let history: { role: 'user' | 'assistant'; content: string }[] = [];
   const ownedRow = (ownedSession?.data ?? null) as { id: string; subject_id?: string | null } | null;
   if (ownedRow) {
-    activeSessionId = ownedRow.id;
     const { data: rows, error: histError } = await supabase
       .from('ai_chat_messages')
       .select('role, content')
-      .eq('session_id', activeSessionId)
+      .eq('session_id', ownedRow.id)
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
       // Eight messages (four exchanges) is what the agent forwards anyway; the
@@ -288,10 +303,129 @@ export const chatWithAiService = async (
     history = [...(rows ?? [])]
       .reverse()
       .filter((r) => r.role === 'user' || r.role === 'assistant')
-      .map((r) => ({ role: r.role as 'user' | 'assistant', content: String(r.content ?? '') }));
+      .map((r) => ({ role: r.role as 'user' | 'assistant', content: String(r.content ?? '') }))
+      // History photos are not re-sent (Kado takes inline data URLs only), so a
+      // stored image marker would read as the student's question. Drop it;
+      // buildAgentHistory keeps the history starting with a real user turn.
+      .filter((r) => !(r.role === 'user' && (r.content.trim() === '[ছবি]' || r.content.trim() === '[image]')));
   }
 
+  // Durable image URLs are stored with the user message, separate from the
+  // inline data URL that Kado receives in this turn.
+  let storedImages: StoredChatImage[] = [];
+  if (parsedImages.images.length > 0) {
+    try {
+      storedImages = await uploadChatImages(parsedImages.images, userId);
+    } catch (uploadError) {
+      logger.error(`Chat image upload failed: ${(uploadError as Error).message}`);
+      const en = language === 'en';
+      throw createHttpError(
+        en ? 'The image could not be uploaded. Please try again.' : 'ছবিটি আপলোড করা যায়নি। আবার চেষ্টা করো।',
+        502,
+      );
+    }
+  }
+
+  // The session exists before the model call so a streamed reply can carry its
+  // id from the first event and a stopped reply can still save partial text.
+  let activeSessionId: string | null = ownedRow?.id ?? null;
+  let createdSession = false;
+
+  const ensureSession = async (): Promise<string | null> => {
+    if (activeSessionId) return activeSessionId;
+    const { data: newSession, error: sessError } = await supabase
+      .from('ai_chat_sessions')
+      .insert({
+        user_id: userId,
+        session_title: historyMessage.substring(0, 30),
+        ...(subject.subjectId ? { subject_id: subject.subjectId } : {}),
+      })
+      .select('id')
+      .single();
+    if (sessError) logger.error('Error creating AI chat session:', sessError);
+    if (newSession?.id) {
+      activeSessionId = newSession.id;
+      createdSession = true;
+    }
+    return activeSessionId;
+  };
+
+  const cleanupTurn = async (): Promise<void> => {
+    if (storedImages.length > 0) {
+      await destroyChatImages(storedImages.map((image) => image.public_id));
+      storedImages = [];
+    }
+    if (createdSession && activeSessionId) {
+      await Promise.resolve(
+        supabase.from('ai_chat_sessions').delete().eq('id', activeSessionId).eq('user_id', userId),
+      );
+      activeSessionId = null;
+    }
+  };
+
+  // A stop before any reply text arrived is not a failed turn: keep the
+  // student's message (and its durable photo) so it stays in the thread.
+  const persistStoppedWithoutReply = async (): Promise<void> => {
+    if (!activeSessionId) {
+      await cleanupTurn();
+      return;
+    }
+    const { error } = await supabase.from('ai_chat_messages').insert({
+      session_id: activeSessionId,
+      content: historyMessage,
+      role: 'user',
+      images: storedImages as unknown as Json,
+    });
+    if (error) {
+      logger.error('Error saving stopped AI chat message:', error);
+      await cleanupTurn();
+    }
+  };
+
+  const persistTurn = async (
+    assistantText: string,
+    usage?: { promptTokenCount?: number; candidatesTokenCount?: number },
+  ): Promise<void> => {
+    if (!activeSessionId) return;
+    const writes: Promise<unknown>[] = [
+      Promise.resolve(
+        supabase.from('ai_chat_messages').insert([
+          {
+            session_id: activeSessionId,
+            content: historyMessage,
+            role: 'user',
+            images: storedImages as unknown as Json,
+          },
+          {
+            session_id: activeSessionId,
+            content: assistantText,
+            role: 'assistant',
+            prompt_tokens: usage?.promptTokenCount || 0,
+            completion_tokens: usage?.candidatesTokenCount || 0,
+          },
+        ]),
+      ),
+    ];
+    // A fresh session already carries this subject, so it is only written
+    // when the student switched subject inside an existing chat.
+    if (ownedRow && subject.subjectId && ownedRow.subject_id !== subject.subjectId) {
+      writes.push(
+        Promise.resolve(
+          supabase
+            .from('ai_chat_sessions')
+            .update({ subject_id: subject.subjectId, last_active_at: new Date().toISOString() })
+            .eq('id', activeSessionId)
+            .eq('user_id', userId),
+        ),
+      );
+    }
+    await Promise.all(writes);
+  };
+
   try {
+    const turnSessionId = await ensureSession();
+    if (turnSessionId) options.onSession?.(turnSessionId);
+
     const model = createKadoAgentModel({
       safetyIdentifier: deriveSafetyIdentifier(userId),
       temperature: config.temperature || 0.7,
@@ -301,68 +435,44 @@ export const chatWithAiService = async (
       executeTool: defaultToolRegistry.execute,
       userId,
       history,
-      message: trimmedMessage,
+      message: modelMessage,
       language,
       baseSystemPrompt: config.system_prompt,
       subjectHint: subject.subjectName ? 'The currently selected subject is ' + subject.subjectName : null,
       images: imageDataUrls,
       ...(chooseWebSearch(trimmedMessage) === 'off' ? { webSearch: 'off' as const } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.onDelta ? { onDelta: options.onDelta } : {}),
+      ...(options.onInterrupted ? { onInterrupted: options.onInterrupted } : {}),
     });
+
+    if (options.signal?.aborted) {
+      const partial = result.reply.trim();
+      if (!partial) {
+        await persistStoppedWithoutReply();
+        return { reply: '', sessionId: activeSessionId ?? ownedRow?.id ?? null, images: [], stopped: true };
+      }
+      await persistTurn(result.reply, result.usageMetadata);
+      return { reply: result.reply, sessionId: activeSessionId, images: storedImages, stopped: true };
+    }
+
     if (!result.reply.trim()) throw new Error('Empty AI reply');
 
-    const usage = result.usageMetadata;
-    if (!activeSessionId) {
-      const { data: newSession, error: sessError } = await supabase
-        .from('ai_chat_sessions')
-        .insert({
-          user_id: userId,
-          session_title: historyMessage.substring(0, 30),
-          ...(subject.subjectId ? { subject_id: subject.subjectId } : {}),
-        })
-        .select('id')
-        .single();
-      if (sessError) logger.error('Error creating AI chat session:', sessError);
-      if (newSession) activeSessionId = newSession.id;
-    }
+    await persistTurn(result.reply, result.usageMetadata);
 
-    // The writes after an answer are independent: the session touch and the
-    // message insert run together instead of one after the other.
-    const writes: Promise<unknown>[] = [];
-    if (activeSessionId) {
-      writes.push(
-        Promise.resolve(supabase.from('ai_chat_messages').insert([
-          { session_id: activeSessionId, content: historyMessage, role: 'user' },
-          {
-            session_id: activeSessionId,
-            content: result.reply,
-            role: 'assistant',
-            prompt_tokens: usage?.promptTokenCount || 0,
-            completion_tokens: usage?.candidatesTokenCount || 0,
-          },
-        ])),
-      );
-      // A fresh session already carries this subject, so it is only written
-      // when the student switched subject inside an existing chat.
-      if (ownedRow && subject.subjectId && ownedRow.subject_id !== subject.subjectId) {
-        writes.push(
-          Promise.resolve(
-            supabase.from('ai_chat_sessions')
-              .update({ subject_id: subject.subjectId, last_active_at: new Date().toISOString() })
-              .eq('id', activeSessionId)
-              .eq('user_id', userId),
-          ),
-        );
-      }
-    }
-    await Promise.all(writes);
-
-    return { reply: result.reply, sessionId: activeSessionId };
+    return { reply: result.reply, sessionId: activeSessionId, images: storedImages, stopped: false };
   } catch (err: unknown) {
+    if (err instanceof AgentAbortedError || options.signal?.aborted) {
+      await persistStoppedWithoutReply();
+      return { reply: '', sessionId: activeSessionId ?? ownedRow?.id ?? null, images: [], stopped: true };
+    }
+
     const error = err as Error;
     if (error instanceof AgentTimeoutError) logger.warn('AI agent turn timed out');
     else if (error instanceof KadoApiError) logger.error(`KADO AI ERROR (status ${error.status}${error.code ? ' ' + error.code : ''}): ${error.message}`);
     else logger.error('CRITICAL AI ERROR: ' + error.message);
 
+    await cleanupTurn();
     const failure = describeExamAssistantFailure(err, language);
     throw createHttpError(failure.message, failure.status);
   }

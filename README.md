@@ -57,8 +57,10 @@ failure returns an error to the student instead of switching provider.
   Kado accepts; remote URLs are rejected. `features/ai/ai.images.ts` enforces
   JPEG/PNG/WebP, magic bytes, 1 MB per image, 2 images per turn and the 2 MiB
   request body cap before anything reaches Kado. The browser downscales large
-  photos to fit. Chat history stores the text plus an `[image]` marker, not the
-  photo.
+  photos to fit. Each validated photo is also uploaded to Cloudinary
+  (`porokh_chat/<userId>`) and its durable URL is saved on the user message row
+  (`ai_chat_messages.images`) so reopening a thread renders the photo; the
+  `[image]`/`[ছবি]` text marker stays as the history fallback.
 - `EXTRACTION_GEMINI_API_KEY` serves question extraction and is read only by
   `features/ai/ai.extract.provider.ts`. It must come from a separate Google
   Cloud project so importer traffic cannot exhaust anything else.

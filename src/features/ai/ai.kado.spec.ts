@@ -13,6 +13,9 @@ import type * as AgentModule from './ai.agent';
 process.env.KADO_API_KEY = '«FREEPI_SECRET:SECRET_611»';
 process.env.KADO_IDENTIFIER_SECRET = '«FREEPI_SECRET:SECRET_612»';
 
+process.env.CLOUDINARY_CLOUD_NAME = 'test-cloud';
+process.env.CLOUDINARY_API_KEY = 'test-cloud-key';
+process.env.CLOUDINARY_API_SECRET = 'test-cloud-secret';
 process.env.SUPABASE_URL = 'https://example.supabase.co';
 process.env.SUPABASE_ANON_KEY = 'test-anon-key';
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
@@ -59,6 +62,32 @@ const recorder = (responses: FakeResponse[]) => {
     return next as unknown as Response;
   };
   return { calls, fetchImpl: fetchImpl as never };
+};
+
+const stubCloudinary = async () => {
+  const mod = await import('cloudinary');
+  const uploader = mod.v2.uploader;
+  const originalUpload = uploader.upload;
+  const originalDestroy = uploader.destroy;
+  const calls: Array<{ op: 'upload' | 'destroy'; arg: unknown }> = [];
+  uploader.upload = (async (file: unknown, opts: unknown) => {
+    calls.push({ op: 'upload', arg: opts });
+    return {
+      secure_url: 'https://res.cloudinary.com/test/image/upload/chat-question.png',
+      public_id: 'porokh_chat/student/img-1',
+    };
+  }) as typeof uploader.upload;
+  uploader.destroy = (async (id: unknown) => {
+    calls.push({ op: 'destroy', arg: id });
+    return { result: 'ok' };
+  }) as typeof uploader.destroy;
+  return {
+    calls,
+    restore: () => {
+      uploader.upload = originalUpload;
+      uploader.destroy = originalDestroy;
+    },
+  };
 };
 
 const chatOk = (content: string, extra: Record<string, unknown> = {}) =>
@@ -495,8 +524,9 @@ test('an image with no caption still produces a user turn (no silent drop)', () 
   assert.deepEqual(messages[0].content, [{ type: 'image_url', image_url: { url: PNG_DATA_URL } }]);
 });
 
-test('chatWithAiService forwards a student photo and stores a text marker in history', async () => {
+test('chatWithAiService forwards a student photo, gives an image-only turn a prompt, and returns durable URLs', async () => {
   const service = await import('./ai.service');
+  const cloud = await stubCloudinary();
   const bodies: any[] = [];
   const originalFetch = globalThis.fetch;
 
@@ -529,9 +559,16 @@ test('chatWithAiService forwards a student photo and stores a text marker in his
     assert.equal(bodies.length, 1);
     const userTurn = bodies[0].messages[1];
     assert.equal(userTurn.role, 'user');
-    assert.deepEqual(userTurn.content, [{ type: 'image_url', image_url: { url: PNG_DATA_URL } }]);
+    assert.equal(userTurn.content[0].type, 'text', 'an image-only turn still carries a prompt');
+    assert.match(userTurn.content[0].text, /ছবিটি/);
+    assert.deepEqual(userTurn.content[1], { type: 'image_url', image_url: { url: PNG_DATA_URL } });
+    assert.equal(result.images.length, 1);
+    assert.equal(result.images[0].url, 'https://res.cloudinary.com/test/image/upload/chat-question.png');
+    assert.equal(cloud.calls[0].op, 'upload');
+    assert.deepEqual((cloud.calls[0].arg as { folder: string }).folder, 'porokh_chat/student-3');
   } finally {
     globalThis.fetch = originalFetch;
+    cloud.restore();
   }
 });
 
@@ -671,6 +708,247 @@ test('latency: a textbook turn reaches Kado with search off, the same turn keeps
   try {
     await service.chatWithAiService('student-6', null, 'সালোকসংশ্লেষণের সংজ্ঞা দাও', null, 'bn');
     assert.equal(headers[0]['x-kado-web-search'], 'off');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+// ---- streaming, abort and SSE controller ----------------------------------
+
+const sseBody = (frames: string[]) => {
+  const encoder = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const frame of frames) controller.enqueue(encoder.encode(frame));
+      controller.close();
+    },
+  });
+};
+
+test('streaming: Kado SSE deltas reach onDelta, body carries stream:true, usage is read', async () => {
+  const calls: any[] = [];
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    calls.push({ url, init, body: JSON.parse(String(init.body)) });
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      body: sseBody([
+        'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"তুমি"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":" ভালো আছো"}}]}\n\n',
+        'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":7,"total_tokens":19}}\n\n',
+        'data: [DONE]\n\n',
+      ]),
+    } as unknown as Response;
+  }) as never;
+
+  const deltas: string[] = [];
+  const out = await kado.streamKadoChatCompletion(
+    { model: 'kado', safety_identifier: 'usr_abc', messages: [{ role: 'user', content: 'hi' }] },
+    { fetchImpl, onDelta: (text) => deltas.push(text) },
+  );
+
+  assert.equal(calls[0].body.stream, true);
+  assert.equal(calls[0].init.headers.Accept, 'text/event-stream');
+  assert.deepEqual(deltas, ['তুমি', ' ভালো আছো']);
+  assert.equal(out.text, 'তুমি ভালো আছো');
+  assert.equal(out.aborted, false);
+  assert.deepEqual(out.usage, { promptTokenCount: 12, candidatesTokenCount: 7, totalTokenCount: 19 });
+});
+
+test('streaming: a stream that ends without [DONE] is marked interrupted with its partial text', async () => {
+  const fetchImpl = (async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    body: sseBody(['data: {"choices":[{"delta":{"content":"অর্ধেক উত্তর"}}]}\n\n']),
+  }) as unknown as Response) as never;
+
+  const deltas: string[] = [];
+  const out = await kado.streamKadoChatCompletion(
+    { model: 'kado', messages: [] },
+    { fetchImpl, onDelta: (text: string) => deltas.push(text) },
+  );
+
+  assert.equal(out.text, 'অর্ধেক উত্তর');
+  assert.deepEqual(deltas, ['অর্ধেক উত্তর']);
+  assert.equal(out.aborted, false);
+  assert.equal(out.interrupted, true, 'no [DONE] marker means the reply was cut off');
+});
+
+test('streaming: a client abort stops upstream and keeps the partial text', async () => {
+  const controller = new AbortController();
+  const encoder = new TextEncoder();
+  let reads = 0;
+  const body = {
+    getReader() {
+      return {
+        read: async () => {
+          reads += 1;
+          if (reads === 1) {
+            return { value: encoder.encode('data: {"choices":[{"delta":{"content":"অর্ধেক"}}]}\n\n'), done: false };
+          }
+          if (reads === 2) {
+            controller.abort();
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            throw err;
+          }
+          return { value: undefined, done: true };
+        },
+        releaseLock() {},
+        cancel: async () => {},
+      };
+    },
+  };
+  let upstreamSignal: AbortSignal | undefined;
+  const fetchImpl = (async (_url: string, init: RequestInit) => {
+    upstreamSignal = init.signal ?? undefined;
+    return { ok: true, status: 200, headers: { get: () => null }, body } as unknown as Response;
+  }) as never;
+
+  const out = await kado.streamKadoChatCompletion(
+    { model: 'kado', messages: [] },
+    { fetchImpl, signal: controller.signal },
+  );
+
+  assert.equal(out.text, 'অর্ধেক');
+  assert.equal(out.aborted, true);
+  assert.equal(upstreamSignal?.aborted, true, 'the upstream fetch signal is aborted too');
+});
+
+test('abort: an aborted request rejects without retrying Kado', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  let attempts = 0;
+  const fetchImpl = (async (_url: string, init: RequestInit) => {
+    attempts += 1;
+    assert.equal((init.signal as AbortSignal).aborted, true);
+    const err = new Error('aborted');
+    err.name = 'AbortError';
+    throw err;
+  }) as never;
+
+  await assert.rejects(
+    () => kado.callKadoChatCompletion({ model: 'kado', messages: [] }, fetchImpl, { signal: controller.signal }),
+    (err: unknown) => err instanceof kado.KadoRequestAbortedError,
+  );
+  assert.equal(attempts, 1);
+});
+
+test('streaming service: onDelta receives chunks and Stop keeps partial text (stopped:true)', async () => {
+  const service = await import('./ai.service');
+  const cloud = await stubCloudinary();
+  const originalFetch = globalThis.fetch;
+  const kadoBody: any[] = [];
+
+  globalThis.fetch = (async (url: any, init: any) => {
+    if (String(url).startsWith('https://api.kado.so/')) {
+      kadoBody.push(JSON.parse(String(init?.body ?? '{}')));
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: sseBody([
+          'data: {"choices":[{"delta":{"content":"প্রথম "}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":"উত্তর"}}]}\n\n',
+          'data: [DONE]\n\n',
+        ]),
+      } as unknown as Response;
+    }
+    throw new Error('unexpected network call: ' + String(url));
+  }) as typeof fetch;
+
+  try {
+    const controller = new AbortController();
+    const deltas: string[] = [];
+    const result = await service.chatWithAiService(
+      'student-stream',
+      null,
+      'ব্যাখ্যা করো',
+      null,
+      'bn',
+      [{ mime_type: 'image/png', data_url: PNG_DATA_URL }],
+      {
+        signal: controller.signal,
+        onDelta: (text) => {
+          deltas.push(text);
+          if (deltas.length === 1) controller.abort();
+        },
+      },
+    );
+
+    assert.equal(kadoBody[0].stream, true, 'the final turn streams to Kado');
+    assert.deepEqual(deltas, ['প্রথম ']);
+    assert.equal(result.reply, 'প্রথম');
+    assert.equal(result.stopped, true);
+    assert.equal(result.images[0].url, 'https://res.cloudinary.com/test/image/upload/chat-question.png');
+  } finally {
+    globalThis.fetch = originalFetch;
+    cloud.restore();
+  }
+});
+
+test('SSE controller: writes meta/delta/done events and ends the stream', async () => {
+  const controllerMod = await import('./ai.controller');
+  const originalFetch = globalThis.fetch;
+  const frames = [
+    'data: {"choices":[{"delta":{"content":"উত্তর"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":" দেওয়া হলো"}}]}\n\n',
+    'data: [DONE]\n\n',
+  ];
+  const encoder = new TextEncoder();
+
+  globalThis.fetch = (async (url: any) => {
+    if (String(url).startsWith('https://api.kado.so/')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const frame of frames) controller.enqueue(encoder.encode(frame));
+            controller.close();
+          },
+        }),
+      } as unknown as Response;
+    }
+    throw new Error('unexpected network call: ' + String(url));
+  }) as typeof fetch;
+
+  const chunks: string[] = [];
+  const headers: Record<string, string> = {};
+  const listeners: Record<string, Array<() => void>> = {};
+  let resolveEnd: () => void = () => undefined;
+  const finished = new Promise<void>((resolve) => { resolveEnd = resolve; });
+  const res: any = {
+    writableEnded: false,
+    destroyed: false,
+    status() { return res; },
+    setHeader(key: string, value: string) { headers[key.toLowerCase()] = value; },
+    flushHeaders() {},
+    on(event: string, fn: () => void) { (listeners[event] ||= []).push(fn); },
+    off(event: string, fn: () => void) { listeners[event] = (listeners[event] || []).filter((f) => f !== fn); },
+    write(chunk: string) { chunks.push(chunk); return true; },
+    end() { res.writableEnded = true; resolveEnd(); },
+  };
+  const req: any = {
+    body: { message: 'ব্যাখ্যা করো', lang: 'bn', stream: true },
+    headers: { accept: 'text/event-stream' },
+    user: { id: 'student-sse' },
+  };
+
+  try {
+    controllerMod.chatWithAI(req, res, () => undefined);
+    await finished;
+    const text = chunks.join('');
+    assert.ok(headers['content-type'].includes('text/event-stream'));
+    assert.ok(text.includes('event: delta\ndata: {"text":"উত্তর"}'), 'delta frame');
+    assert.ok(text.includes('event: done\n'), 'done frame');
+    assert.ok(text.includes('"reply":"উত্তর দেওয়া হলো"'));
+    assert.ok(text.includes('"stopped":false'));
+    assert.equal(res.writableEnded, true);
   } finally {
     globalThis.fetch = originalFetch;
   }
