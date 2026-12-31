@@ -161,6 +161,9 @@ export class ProfileService {
         },
         actionLink: '/profile',
         dedupeKey: `profile_completion:${userId}`,
+        // The row we just updated carries the total before the award.
+        beforeXp: Number(updated?.total_xp ?? 0),
+        afterXp: Number(updated?.total_xp ?? 0) + xpAwarded,
       });
     }
 

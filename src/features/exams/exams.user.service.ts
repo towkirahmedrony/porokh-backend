@@ -39,6 +39,14 @@ type SubmitExamPayload = {
 const XP_RULES_CACHE_TTL_MS = 60_000;
 let xpRulesCache: { rules: AnyObject; expiresAt: number } | null = null;
 
+/**
+ * Drops the cached xp_rules. Called by the routes that save the config, so an
+ * admin change applies to the next submission instead of up to a minute later.
+ */
+export const clearXpRulesCache = (): void => {
+  xpRulesCache = null;
+};
+
 const loadXpRules = async (trace?: SubmissionPerformanceTrace): Promise<AnyObject> => {
   if (xpRulesCache && xpRulesCache.expiresAt > Date.now()) {
     return xpRulesCache.rules;
@@ -1466,6 +1474,10 @@ export class ExamUserService {
         reason: 'exam_xp',
         actionLink: '/history',
         dedupeKey: `exam_xp:${user_id}:${normalizeId(result.id)}`,
+        // The real totals recorded by record_study_activity(), so the level-up
+        // check uses what the profile actually gained.
+        beforeXp: activityResult.totalXpBefore,
+        afterXp: activityResult.totalXpAfter,
       });
     }
 

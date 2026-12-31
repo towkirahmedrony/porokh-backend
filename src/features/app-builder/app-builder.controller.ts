@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { AppBuilderService } from './app-builder.service';
+import { clearXpRulesCache } from '../exams/exams.user.service';
 import { parseLanguage } from '../../lib/utils/language';
 import {
   parseBannerCreate,
@@ -93,6 +94,7 @@ export const saveXpRules = async (req: Request, res: Response, next: NextFunctio
   try {
     // XP rules frontend sends the whole object as body without 'value' wrapper
     const data = await AppBuilderService.saveConfig('xp_rules', parseXpRules(req.body));
+    clearXpRulesCache();
     res.status(200).json({ success: true, data });
   } catch (error) { next(error); }
 };

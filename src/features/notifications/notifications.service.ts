@@ -1193,18 +1193,37 @@ export const notifyXpAndProgression = async (
     title?: BilingualCopy;
     body?: BilingualCopy;
     actionLink?: string;
+    /**
+     * The profile's real total_xp before and after the award, when the caller
+     * knows them (the XP functions return both). Without them the range is
+     * guessed as `after - xp`, which a concurrent award can skew into a
+     * spurious or missing level-up.
+     */
+    beforeXp?: number | null;
+    afterXp?: number | null;
   }
 ): Promise<void> => {
   try {
-    const { data: profile } = await getAdmin()
-      .from('profiles')
-      .select('total_xp')
-      .eq('id', userId)
-      .maybeSingle();
-
-    const afterXp = Number(profile?.total_xp ?? 0);
     const safeXp = Math.max(0, Math.round(Number(options.xp) || 0));
-    const beforeXp = Math.max(0, afterXp - safeXp);
+
+    const knowsRange =
+      Number.isFinite(Number(options.beforeXp)) && Number.isFinite(Number(options.afterXp));
+
+    const afterXp = knowsRange
+      ? Math.max(0, Math.round(Number(options.afterXp)))
+      : Number(
+          (
+            await getAdmin()
+              .from('profiles')
+              .select('total_xp')
+              .eq('id', userId)
+              .maybeSingle()
+          ).data?.total_xp ?? 0
+        );
+
+    const beforeXp = knowsRange
+      ? Math.max(0, Math.round(Number(options.beforeXp)))
+      : Math.max(0, afterXp - safeXp);
 
     if (safeXp > 0) {
       await notify({

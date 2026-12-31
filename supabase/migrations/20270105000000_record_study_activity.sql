@@ -18,7 +18,14 @@ create or replace function public.record_study_activity(
   p_reward_xp integer,
   p_study_time_minutes integer
 )
-returns table (xp_awarded integer, first_session boolean, xp_earned integer, exams_taken integer)
+returns table (
+  xp_awarded integer,
+  first_session boolean,
+  xp_earned integer,
+  exams_taken integer,
+  total_xp_before integer,
+  total_xp_after integer
+)
 language plpgsql
 security definer
 set search_path = ''
@@ -30,6 +37,8 @@ declare
   v_award integer;
   v_earned integer;
   v_exams integer;
+  v_before integer;
+  v_after integer;
 begin
   if p_user_id is null then
     return;
@@ -52,6 +61,10 @@ begin
     return;
   end if;
 
+  select coalesce(p.total_xp, 0) into v_before
+    from public.profiles p
+   where p.id = p_user_id;
+
   v_award := greatest(coalesce(p_exam_xp, 0), 0)
            + case when v_first then greatest(coalesce(p_reward_xp, 0), 0) else 0 end;
 
@@ -69,10 +82,14 @@ begin
   if v_award > 0 then
     update public.profiles p
        set total_xp = coalesce(p.total_xp, 0) + v_award
-     where p.id = p_user_id;
+     where p.id = p_user_id
+    returning p.total_xp into v_after;
   end if;
 
-  return query select v_award, v_first, v_earned + v_award, v_exams + 1;
+  -- The real before/after totals, so a level-up notification can never be
+  -- triggered by an XP amount the profile never actually gained.
+  return query select v_award, v_first, v_earned + v_award, v_exams + 1,
+                      v_before, coalesce(v_after, v_before);
 end;
 $$;
 

@@ -78,6 +78,8 @@ export const getDailyQuests = async (userId: string) => {
 export type StudyActivityResult = {
   firstSession: boolean;
   xpAwarded: number;
+  totalXpBefore: number | null;
+  totalXpAfter: number | null;
   error: unknown;
 };
 
@@ -100,7 +102,13 @@ export const recordStudyActivity = async (
   userId: string,
   examXp = 0
 ): Promise<StudyActivityResult> => {
-  const none: StudyActivityResult = { firstSession: false, xpAwarded: 0, error: null };
+  const none: StudyActivityResult = {
+    firstSession: false,
+    xpAwarded: 0,
+    totalXpBefore: null,
+    totalXpAfter: null,
+    error: null,
+  };
   if (!userId) return none;
 
   try {
@@ -173,6 +181,8 @@ export const recordStudyActivity = async (
     const row = Array.isArray(data) ? data[0] : data;
     const xpAwarded = Number(row?.xp_awarded ?? 0);
     const firstSession = Boolean(row?.first_session);
+    const totalXpBefore = row?.total_xp_before == null ? null : Number(row.total_xp_before);
+    const totalXpAfter = row?.total_xp_after == null ? null : Number(row.total_xp_after);
 
     if (firstSession && xpReward > 0) {
       await notifyXpAndProgression(userId, {
@@ -182,10 +192,12 @@ export const recordStudyActivity = async (
         body: notifBody,
         actionLink: '/dashboard/streak',
         dedupeKey: `streak_reward:${userId}:${today}`,
+        beforeXp: totalXpBefore,
+        afterXp: totalXpAfter,
       });
     }
 
-    return { firstSession, xpAwarded, error: null };
+    return { firstSession, xpAwarded, totalXpBefore, totalXpAfter, error: null };
   } catch (error) {
     console.error('❌ [STREAK LOG] Critical Server Error:', error);
     return { ...none, error };

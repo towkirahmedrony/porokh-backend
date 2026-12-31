@@ -8,6 +8,7 @@ import { supabase } from '../../config/supabase';
 import { cache } from '../../lib/cache/cache';
 import { buildReportUpdate } from '../reports/reports.validation';
 import { parseXpRules } from '../app-builder/app-builder.validation';
+import { clearXpRulesCache } from '../exams/exams.user.service';
 import {
   UPDATE_POLICY_KEY,
   UpdatePolicyValidationError,
@@ -140,6 +141,10 @@ export const updateAppConfig = catchAsync(async (req: Request, res: Response) =>
   }
 
   const config = await SystemService.upsertAppConfig(key, valuePayload);
+
+  if (key === 'xp_rules') {
+    clearXpRulesCache();
+  }
   await SystemService.createAuditLog(req.user!.id, 'UPDATE', 'app_configs', key, valuePayload);
   sendResponse(res, { statusCode: 200, success: true, message: 'Config updated', data: config });
 });
