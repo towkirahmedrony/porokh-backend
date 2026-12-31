@@ -157,6 +157,9 @@ const createBuilder = (table: string) => {
       return builder;
     },
     is: () => builder,
+    not: () => builder,
+    or: () => builder,
+    lt: () => builder,
     gt: (column: string, value: any) => {
       ranges.push({ column, value });
       return builder;
@@ -185,13 +188,30 @@ const createBuilder = (table: string) => {
 const fakeSupabase = {
   from: (table: string) => createBuilder(table),
   rpc: async (name: string, args: Row) => {
-    if (name === 'update_user_progress') {
+    if (name === 'record_study_activity') {
       if (state.failNextXp) {
         state.failNextXp = false;
         return { data: null, error: { message: 'simulated xp failure' } };
       }
 
-      state.xpAwards.push({ ...args });
+      const examXp = Number(args.p_exam_xp) || 0;
+      const rewardXp = Number(args.p_reward_xp) || 0;
+
+      // xpAwards tracks the exam XP handed to the database, as the old
+      // update_user_progress call did.
+      if (examXp > 0) {
+        state.xpAwards.push({
+          p_user_id: args.p_user_id,
+          p_xp: examXp,
+          p_coins: 0,
+          p_reward_xp: rewardXp,
+        });
+      }
+
+      return {
+        data: [{ xp_awarded: examXp + rewardXp, first_session: true, xp_earned: 0, exams_taken: 1 }],
+        error: null,
+      };
     }
 
     return { data: null, error: null };

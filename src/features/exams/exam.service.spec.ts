@@ -204,6 +204,11 @@ const createBuilder = (table: string) => {
       return { data: mode === 'single' ? { value: { per_correct_answer: 5 } } : [], error: null };
     }
 
+    if (table === 'profiles') {
+      const row = { id: 'user-1', current_streak: 0 };
+      return { data: mode === 'single' ? row : [row], error: null };
+    }
+
     return { data: mode === 'single' ? null : [], error: null };
   };
 
@@ -218,6 +223,9 @@ const createBuilder = (table: string) => {
       return builder;
     },
     is: () => builder,
+    not: () => builder,
+    or: () => builder,
+    lt: () => builder,
     gt: (column: string, value: any) => {
       ranges.push({ column, op: 'gt', value });
       return builder;
@@ -272,6 +280,16 @@ require.cache[supabaseConfigPath] = {
   filename: supabaseConfigPath,
   loaded: true,
   exports: { supabase: fakeSupabase },
+} as any;
+
+// exams.user.service now records the day's activity through the growth service,
+// which uses the admin client.
+const supabaseAdminPath = require.resolve('../../config/supabaseAdmin');
+require.cache[supabaseAdminPath] = {
+  id: supabaseAdminPath,
+  filename: supabaseAdminPath,
+  loaded: true,
+  exports: { supabaseAdmin: fakeSupabase },
 } as any;
 
 const { ExamUserService } = require('./exams.user.service');

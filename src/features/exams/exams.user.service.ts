@@ -5,6 +5,7 @@ import { ATTEMPT_STATUS, isAttemptExpiredForAttempt } from './exam.timing';
 import { ExamAttemptError, ExamAttemptService, loadUserAccess } from './exam.attempt.service';
 import { notify, notifyXpAndProgression } from '../notifications/notifications.service';
 import { xpRuleAmount } from '../../lib/utils/xpRules';
+import { recordStudyActivity } from '../growth/streak.service';
 import {
   findOptionById,
   isAnswerCorrect,
@@ -1412,21 +1413,20 @@ export class ExamUserService {
         )
       : 0;
 
-    const [detailsResult, progressResult] = await Promise.all([
+    // One call writes the day's activity and the XP together: the database
+    // decides whether this is the first session of the day, so the reward and
+    // the exam XP land in xp_earned and profiles.total_xp in one transaction.
+    // This is also the only place a submission is counted, so the session can
+    // never be counted twice.
+    const [detailsResult, activityResult] = await Promise.all([
       detailsPromise,
-      earnedXP > 0
-        ? measureSubmissionPhase(
-            trace,
-            'xp_update',
-            () => measureSupabaseOperation(trace, 'rpc.update_user_progress', () =>
-              supabase.rpc('update_user_progress', {
-                p_user_id: user_id,
-                p_coins: 0,
-                p_xp: earnedXP,
-              })
-            )
-          )
-        : Promise.resolve({ error: null }),
+      measureSubmissionPhase(
+        trace,
+        'xp_update',
+        () => measureSupabaseOperation(trace, 'rpc.record_study_activity', () =>
+          recordStudyActivity(user_id, earnedXP)
+        )
+      ),
     ]);
 
     if (detailsResult.error) {
@@ -1436,10 +1436,15 @@ export class ExamUserService {
     let xpAwarded = false;
 
     if (earnedXP > 0) {
-      if (progressResult.error) {
+      if (activityResult.error) {
         // The attempt is already claimed and its single history row exists, so
         // a retry still cannot re-award XP. Log for operator follow-up.
-        console.error('Update user progress error:', progressResult.error);
+        console.error('Record study activity error:', activityResult.error);
+      } else if (Number(activityResult.xpAwarded) < earnedXP) {
+        console.error('Record study activity did not credit the exam XP', {
+          expected: earnedXP,
+          awarded: activityResult.xpAwarded,
+        });
       } else {
         xpAwarded = true;
       }

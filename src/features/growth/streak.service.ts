@@ -75,35 +75,40 @@ export const getDailyQuests = async (userId: string) => {
   }));
 };
 
+export type StudyActivityResult = {
+  firstSession: boolean;
+  xpAwarded: number;
+  error: unknown;
+};
+
 /**
- * Records that a saved exam result happened today and pays the first-session
- * reward for the day.
+ * Records that a saved result happened today and pays the first-session reward
+ * for the day, together with the exam XP earned by this submission.
+ *
+ * The database owns the whole step (record_study_activity): it creates the
+ * day's row, locks it, decides whether this is the first session of the day,
+ * increments exams_taken, and adds the reward and the exam XP to both
+ * user_daily_activities.xp_earned and profiles.total_xp in one transaction.
+ * That is what makes two concurrent submissions pay the daily reward once.
  *
  * The database already derives profiles.current_streak from submitted
- * exam_history rows (trg_streak_refresh), and pg_cron applies freezes. This
- * function therefore never writes current_streak, freezes_left or used_freeze:
- * it mirrors the day's submitted-exam count into user_daily_activities (which
- * the heatmap, dashboards and daily goals read) and rewards the first exam of
- * the day, including 7/30-day streak bonuses based on the derived streak.
+ * exam_history rows (trg_streak_refresh), and pg_cron applies freezes, so this
+ * function never writes current_streak, freezes_left or used_freeze. It only
+ * describes the reward amounts; the database decides whether they apply.
  */
-export const recordStudyActivity = async (userId: string) => {
-  if (!userId) return;
+export const recordStudyActivity = async (
+  userId: string,
+  examXp = 0
+): Promise<StudyActivityResult> => {
+  const none: StudyActivityResult = { firstSession: false, xpAwarded: 0, error: null };
+  if (!userId) return none;
+
   try {
     // The database stores activity_date and derives streaks in Asia/Dhaka, so
     // the day boundaries here must use the same calendar day.
     const today = dhakaDayKey();
 
-    const [
-      { data: activity, error: activityErr },
-      { data: submittedToday, error: countErr },
-      { data: profile },
-    ] = await Promise.all([
-      supabaseAdmin
-        .from('user_daily_activities')
-        .select('id, exams_taken, xp_earned')
-        .eq('user_id', userId)
-        .eq('activity_date', today)
-        .maybeSingle(),
+    const [{ data: submittedToday, error: countErr }, { data: profile }] = await Promise.all([
       supabaseAdmin
         .from('exam_history')
         .select('id, time_taken')
@@ -115,21 +120,15 @@ export const recordStudyActivity = async (userId: string) => {
       supabaseAdmin.from('profiles').select('current_streak').eq('id', userId).maybeSingle(),
     ]);
 
-    if (activityErr) throw activityErr;
     if (countErr) throw countErr;
-    if (!profile) return;
+    if (!profile) return none;
 
-    // submitted_at is the source of truth: abandoned attempts have no result
-    // row and never reach this function, so they cannot create a study day.
-    const examsTaken = Math.max(submittedToday?.length ?? 0, 1);
     // time_taken is stored in seconds; the daily activity is in whole minutes.
     const studyTimeSeconds = (submittedToday ?? []).reduce(
       (sum, row) => sum + (Number(row.time_taken) || 0),
       0
     );
     const studyTimeMinutes = Math.round(studyTimeSeconds / 60);
-    // A freeze-only day has exams_taken = 0, so its first real exam still pays.
-    const isFirstExamOfDay = (activity?.exams_taken ?? 0) === 0;
 
     const { data: configData } = await supabaseAdmin
       .from('app_configs')
@@ -139,60 +138,56 @@ export const recordStudyActivity = async (userId: string) => {
     const rules = (configData?.value as any) || {};
 
     const streak = profile.current_streak ?? 0;
-    let xpReward = 0;
+    let xpReward = xpRuleAmount(rules, 'daily_login_xp', 10);
     let notifTitle = { bn: 'ডেইলি গোল পূরণ! 🎉', en: 'Daily goal completed! 🎉' };
-    let notifBody = { bn: '', en: '' };
+    let notifBody = {
+      bn: `আজকের প্রথম পড়ার জন্য আপনি পেয়েছেন ${xpReward} XP!`,
+      en: `You earned ${xpReward} XP for your first study session today.`,
+    };
 
-    if (isFirstExamOfDay) {
-      xpReward = xpRuleAmount(rules, 'daily_login_xp', 10);
+    if (streak > 0 && streak % 30 === 0) {
+      xpReward += xpRuleAmount(rules, 'streak_30_days_xp', 300);
+      notifTitle = { bn: '🔥 ৩০ দিনের ফায়ার স্ট্রিক!', en: '🔥 30-day study streak!' };
       notifBody = {
-        bn: `আজকের প্রথম পড়ার জন্য আপনি পেয়েছেন ${xpReward} XP!`,
-        en: `You earned ${xpReward} XP for your first study session today.`,
+        bn: `অসাধারণ! টানা ৩০ দিন পড়াশোনা করার জন্য বোনাস হিসেবে পেয়েছেন সর্বমোট ${xpReward} XP!`,
+        en: `Amazing! You earned a total bonus of ${xpReward} XP for studying 30 days in a row.`,
       };
-
-      if (streak > 0 && streak % 30 === 0) {
-        xpReward += xpRuleAmount(rules, 'streak_30_days_xp', 300);
-        notifTitle = { bn: '🔥 ৩০ দিনের ফায়ার স্ট্রিক!', en: '🔥 30-day study streak!' };
-        notifBody = {
-          bn: `অসাধারণ! টানা ৩০ দিন পড়াশোনা করার জন্য বোনাস হিসেবে পেয়েছেন সর্বমোট ${xpReward} XP!`,
-          en: `Amazing! You earned a total bonus of ${xpReward} XP for studying 30 days in a row.`,
-        };
-      } else if (streak > 0 && streak % 7 === 0) {
-        xpReward += xpRuleAmount(rules, 'streak_7_days_xp', 50);
-        notifTitle = { bn: '🔥 ৭ দিনের স্ট্রিক!', en: '🔥 7-day study streak!' };
-        notifBody = {
-          bn: `দারুণ! টানা ৭ দিন পড়াশোনা করার জন্য বোনাস হিসেবে পেয়েছেন সর্বমোট ${xpReward} XP!`,
-          en: `Great! You earned a total bonus of ${xpReward} XP for studying 7 days in a row.`,
-        };
-      }
+    } else if (streak > 0 && streak % 7 === 0) {
+      xpReward += xpRuleAmount(rules, 'streak_7_days_xp', 50);
+      notifTitle = { bn: '🔥 ৭ দিনের স্ট্রিক!', en: '🔥 7-day study streak!' };
+      notifBody = {
+        bn: `দারুণ! টানা ৭ দিন পড়াশোনা করার জন্য বোনাস হিসেবে পেয়েছেন সর্বমোট ${xpReward} XP!`,
+        en: `Great! You earned a total bonus of ${xpReward} XP for studying 7 days in a row.`,
+      };
     }
 
-    // Setting the count (instead of incrementing) makes a repeated or retried
-    // submit idempotent: the row always matches the day's exam_history rows.
-    const { error: upsertErr } = await supabaseAdmin.from('user_daily_activities').upsert(
-      {
-        user_id: userId,
-        activity_date: today,
-        exams_taken: examsTaken,
-        study_time_minutes: studyTimeMinutes,
-        xp_earned: (activity?.xp_earned ?? 0) + xpReward,
-      },
-      { onConflict: 'user_id,activity_date' }
-    );
-    if (upsertErr) throw upsertErr;
-
-    if (xpReward <= 0) return;
-
-    await supabaseAdmin.rpc('update_user_progress', { p_user_id: userId, p_coins: 0, p_xp: xpReward });
-    await notifyXpAndProgression(userId, {
-      xp: xpReward,
-      reason: 'streak_reward',
-      title: notifTitle,
-      body: notifBody,
-      actionLink: '/dashboard/streak',
-      dedupeKey: `streak_reward:${userId}:${today}`,
+    const { data, error } = await supabaseAdmin.rpc('record_study_activity', {
+      p_user_id: userId,
+      p_exam_xp: examXp,
+      p_reward_xp: xpReward,
+      p_study_time_minutes: studyTimeMinutes,
     });
+
+    if (error) throw error;
+
+    const row = Array.isArray(data) ? data[0] : data;
+    const xpAwarded = Number(row?.xp_awarded ?? 0);
+    const firstSession = Boolean(row?.first_session);
+
+    if (firstSession && xpReward > 0) {
+      await notifyXpAndProgression(userId, {
+        xp: xpReward,
+        reason: 'streak_reward',
+        title: notifTitle,
+        body: notifBody,
+        actionLink: '/dashboard/streak',
+        dedupeKey: `streak_reward:${userId}:${today}`,
+      });
+    }
+
+    return { firstSession, xpAwarded, error: null };
   } catch (error) {
     console.error('❌ [STREAK LOG] Critical Server Error:', error);
+    return { ...none, error };
   }
 };

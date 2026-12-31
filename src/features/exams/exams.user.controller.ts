@@ -6,7 +6,6 @@ import { ExamAttemptError, ExamAttemptService } from './exam.attempt.service';
 import { measureSubmissionPhaseSync } from './examSubmissionPerformance';
 import { ExamPracticeService } from './exam.practice.service';
 import { submitOfflineAttempt } from './exam.offline.service';
-import { recordStudyActivity } from '../growth/streak.service';
 import { authService } from '../auth/auth.service';
 import { clientIpFromRequest, userAgentFromRequest } from '../enterprise/staffActivity.service';
 
@@ -262,22 +261,10 @@ export const submitExam = catchAsync(async (req: Request, res: Response) => {
 
   void authService.updateLastActive(userId).catch(() => undefined);
 
-  // A duplicate submission is not a new study event and must not earn the
-  // day's first-session reward twice. The result is already persisted at this
-  // point, so a failure here must never turn a successful submission into a
-  // 500: it is logged (without tokens or answer data) and the saved result is
-  // returned. The streak itself is derived by the database from exam_history.
+  // A duplicate submission is not a new study event: the day's activity and
+  // its XP were already written inside the submission itself, so nothing here
+  // may count the session again.
   if (!(result as any)?.duplicate) {
-    // Daily activity/XP side effects are not part of the submission result.
-    // Run them after the response path so a first study session of the day
-    // (which may perform several writes) never delays the student's result.
-    void recordStudyActivity(userId).catch((streakError) => {
-      console.error('[exam:streak] failed to update streak after a saved result', {
-        userId,
-        message: streakError instanceof Error ? streakError.message : 'unknown error',
-      });
-    });
-
     // Mirror the exact XP that was saved into every active group. This is
     // fire-and-forget: group XP must never fail or delay an exam submission.
     const earnedXp = Number((result as any)?.earned_xp ?? 0);
