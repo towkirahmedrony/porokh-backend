@@ -7,6 +7,7 @@ import nodemailer from 'nodemailer';
 import { supabase } from '../../config/supabase';
 import { cache } from '../../lib/cache/cache';
 import { buildReportUpdate } from '../reports/reports.validation';
+import { parseXpRules } from '../app-builder/app-builder.validation';
 import {
   UPDATE_POLICY_KEY,
   UpdatePolicyValidationError,
@@ -131,17 +132,16 @@ export const updateAppConfig = catchAsync(async (req: Request, res: Response) =>
     }
   }
 
+  // xp_rules has its own contract (known keys, non-negative integers). The
+  // generic config path must enforce it too, otherwise the specific xp-rules
+  // route's validation could be bypassed by writing the same key here.
+  if (key === 'xp_rules') {
+    valuePayload.value = parseXpRules(valuePayload.value);
+  }
+
   const config = await SystemService.upsertAppConfig(key, valuePayload);
   await SystemService.createAuditLog(req.user!.id, 'UPDATE', 'app_configs', key, valuePayload);
   sendResponse(res, { statusCode: 200, success: true, message: 'Config updated', data: config });
-});
-
-// New controller specifically for XP Rules
-export const updateXPRules = catchAsync(async (req: Request, res: Response) => {
-  const rules = req.body;
-  const data = await SystemService.updateXPRules(rules);
-  await SystemService.createAuditLog(req.user!.id, 'UPDATE', 'app_configs', 'xp_rules', rules);
-  sendResponse(res, { statusCode: 200, success: true, message: 'XP rules updated successfully', data });
 });
 
 /**

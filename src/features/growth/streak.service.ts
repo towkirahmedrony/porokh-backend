@@ -3,6 +3,7 @@ import { supabaseAdmin } from '../../config/supabaseAdmin';
 import { notifyXpAndProgression } from '../notifications/notifications.service';
 import { localizeRecord, parseLanguage } from '../../lib/utils/language';
 import { dhakaDayKey, endOfDhakaDayIso, startOfDhakaDayIso } from '../../lib/utils/time';
+import { xpRuleAmount } from '../../lib/utils/xpRules';
 
 /**
  * Streak and freeze counters are owned by the database: exam_history and
@@ -143,21 +144,21 @@ export const recordStudyActivity = async (userId: string) => {
     let notifBody = { bn: '', en: '' };
 
     if (isFirstExamOfDay) {
-      xpReward = rules.daily_login || 10;
+      xpReward = xpRuleAmount(rules, 'daily_login_xp', 10);
       notifBody = {
         bn: `আজকের প্রথম পড়ার জন্য আপনি পেয়েছেন ${xpReward} XP!`,
         en: `You earned ${xpReward} XP for your first study session today.`,
       };
 
       if (streak > 0 && streak % 30 === 0) {
-        xpReward += rules.streak_30_days || 300;
+        xpReward += xpRuleAmount(rules, 'streak_30_days_xp', 300);
         notifTitle = { bn: '🔥 ৩০ দিনের ফায়ার স্ট্রিক!', en: '🔥 30-day study streak!' };
         notifBody = {
           bn: `অসাধারণ! টানা ৩০ দিন পড়াশোনা করার জন্য বোনাস হিসেবে পেয়েছেন সর্বমোট ${xpReward} XP!`,
           en: `Amazing! You earned a total bonus of ${xpReward} XP for studying 30 days in a row.`,
         };
       } else if (streak > 0 && streak % 7 === 0) {
-        xpReward += rules.streak_7_days || 50;
+        xpReward += xpRuleAmount(rules, 'streak_7_days_xp', 50);
         notifTitle = { bn: '🔥 ৭ দিনের স্ট্রিক!', en: '🔥 7-day study streak!' };
         notifBody = {
           bn: `দারুণ! টানা ৭ দিন পড়াশোনা করার জন্য বোনাস হিসেবে পেয়েছেন সর্বমোট ${xpReward} XP!`,

@@ -109,21 +109,37 @@ export const levelsSchema = z
   .strict();
 
 /**
- * XP rules are a flat map of non-negative numeric settings. Nested objects,
- * strings, booleans and unknown key shapes are rejected.
+ * The only keys the platform reads. A key that is not here is not written by
+ * anything and must not be accepted from an admin form either.
+ */
+export const XP_RULE_KEYS = [
+  'per_correct_answer',
+  'profile_completion',
+  'daily_login_xp',
+  'streak_7_days_xp',
+  'streak_30_days_xp',
+  'referral_bonus_referrer',
+  'referral_bonus_referee',
+] as const;
+
+const xpRuleAmount = z.number().finite().int().min(0).max(1_000_000);
+
+/**
+ * XP rules are a flat object of known, non-negative numeric settings. Unknown
+ * keys — including the retired `daily_login` / `streak_*_days` aliases — are
+ * rejected, so the admin console can never silently save a key nothing reads.
  */
 export const xpRulesSchema = z
-  .record(z.number().finite().int().min(0).max(1_000_000))
+  .object(
+    Object.fromEntries(XP_RULE_KEYS.map((key) => [key, xpRuleAmount.optional()])) as Record<
+      (typeof XP_RULE_KEYS)[number],
+      z.ZodOptional<typeof xpRuleAmount>
+    >
+  )
+  .strict()
   .refine((rules) => Object.keys(rules).length > 0, {
     message: 'XP rules payload cannot be empty',
-  })
-  .refine((rules) => Object.keys(rules).length <= 30, {
-    message: 'XP rules payload contains too many fields',
-  })
-  .refine(
-    (rules) => Object.keys(rules).every((key) => /^[a-z][a-z0-9_]{0,49}$/.test(key)),
-    { message: 'XP rules payload contains an invalid field name' }
-  );
+  });
 
 const parseOrThrow = <T>(schema: z.ZodType<T>, input: unknown, fallback: string): T => {
   const result = schema.safeParse(input);

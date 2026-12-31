@@ -1,5 +1,6 @@
 import { supabaseAdmin } from '../../config/supabaseAdmin';
 import { notifyReferralBonus } from '../notifications/notifications.service';
+import { xpRuleAmount } from '../../lib/utils/xpRules';
 
 export class ReferralService {
   static async getStats(userId: string) {
@@ -45,9 +46,8 @@ export class ReferralService {
 
     let currentBonus = 200;
     if (!configError && configData?.value) {
-      const rules = configData.value as any;
       // এখানে আপডেট করা হয়েছে: referral_bonus_referrer ব্যবহার করা হলো
-      if (rules.referral_bonus_referrer) currentBonus = Number(rules.referral_bonus_referrer);
+      currentBonus = xpRuleAmount(configData.value, 'referral_bonus_referrer', 200);
     }
 
     const { data, error } = await supabaseAdmin
@@ -105,7 +105,7 @@ export class ReferralService {
         .maybeSingle();
 
       const rules = (configData?.value as Record<string, any> | null) ?? {};
-      const amount = Number(rules.referral_bonus_referrer ?? 200) || 200;
+      const amount = xpRuleAmount(rules, 'referral_bonus_referrer', 200);
 
       await notifyReferralBonus(referrerId, amount, referredUserId);
     } catch (error) {

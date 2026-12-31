@@ -45,9 +45,6 @@ router.delete('/home-grids/:id', adminGuard, settingsWrite, SystemController.del
 router.put('/configs', adminGuard, settingsWrite, SystemController.updateAppConfig);
 router.post('/configs/:key', adminGuard, settingsWrite, SystemController.updateAppConfig);
 
-// XP Rules specific route
-router.put('/xp-rules', adminGuard, settingsWrite, SystemController.updateXPRules);
-
 router.get('/emergency-flags', adminGuard, settingsRead, SystemController.getEmergencyFlags);
 router.post('/emergency-flags', adminGuard, settingsWrite, SystemController.createEmergencyFlag);
 router.patch('/emergency-flags/:key', adminGuard, settingsWrite, SystemController.toggleEmergencyFlag);

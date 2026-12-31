@@ -56,25 +56,6 @@ export const sendBuzz = async (senderId: string, targetUserId: string) => {
   return true;
 };
 
-export const rewardFirstTimeGroupJoin = async (userId: string) => {
-  // Use a sensible default of 100 if not set in config
-  await supabase.rpc('update_user_progress', { p_coins: 0, p_user_id: userId, p_xp: 100 });
-};
-
-export const rewardGroupBattleWin = async (groupId: string) => {
-  const { data } = await supabase.from('app_configs').select('value').eq('key', 'xp_rules').maybeSingle();
-  const xp = (data?.value as any)?.group_battle_win || 200;
-
-  const { data: members } = await supabase.from('group_members').select('user_id').eq('group_id', groupId);
-  if (members && members.length > 0) {
-    for (const member of members) {
-      if (member.user_id) {
-        await supabase.rpc('update_user_progress', { p_coins: 0, p_user_id: member.user_id, p_xp: xp });
-      }
-    }
-  }
-};
-
 // =====================================
 // Community challenges (group battles)
 // =====================================

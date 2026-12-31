@@ -3,6 +3,7 @@ import { supabaseAdmin } from '../../config/supabaseAdmin';
 import { createUserSupabaseClient } from '../../config/userSupabase';
 import { localizeRecord, parseLanguage } from '../../lib/utils/language';
 import { DHAKA_UTC_OFFSET_MS, dhakaDayKey, startOfDhakaDay } from '../../lib/utils/time';
+import { xpRuleAmount } from '../../lib/utils/xpRules';
 import {
   ActivityPoint,
   PlayerStats,
@@ -182,9 +183,8 @@ export class ProfileService {
       .eq('key', 'xp_rules')
       .maybeSingle();
 
-    // A configured 0 must stay 0, so only a non-finite value falls back.
-    const configured = Number((configData?.value as any)?.profile_completion);
-    const xpReward = Number.isFinite(configured) ? configured : 50;
+    // A configured 0 must stay 0, so only a missing or invalid value falls back.
+    const xpReward = xpRuleAmount(configData?.value, 'profile_completion', 50);
 
     const { data, error } = await supabaseAdmin.rpc('award_profile_completion_xp', {
       p_user_id: userId,

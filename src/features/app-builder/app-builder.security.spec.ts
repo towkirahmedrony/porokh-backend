@@ -314,6 +314,30 @@ test('invalid XP rule payloads are rejected without a write', async () => {
   assert.equal(state.writes.length, 0);
 });
 
+test('retired XP rule keys are rejected without a write', async () => {
+  const response = await request('PUT', '/api/v1/app-builder/xp-rules', {
+    token: ADMIN_TOKEN,
+    body: { per_correct_answer: 5, daily_login: 10 },
+  });
+
+  assert.equal(response.status, 400);
+  assert.equal(state.writes.length, 0);
+});
+
+test('a configured zero XP rule is saved as zero, not replaced by the default', async () => {
+  const response = await request('PUT', '/api/v1/app-builder/xp-rules', {
+    token: ADMIN_TOKEN,
+    body: { per_correct_answer: 0, daily_login_xp: 0, streak_30_days_xp: 0 },
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(state.writes.length, 1);
+  assert.deepEqual(state.writes[0].payload, {
+    key: 'xp_rules',
+    value: { per_correct_answer: 0, daily_login_xp: 0, streak_30_days_xp: 0 },
+  });
+});
+
 test('anonymous callers cannot delete banners', async () => {
   const response = await request('DELETE', '/api/v1/app-builder/banners/banner-1');
 

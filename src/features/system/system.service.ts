@@ -290,21 +290,6 @@ export const getGlobalThemeConfig = async () =>
   });
 
 // ==========================================
-// XP Rules (New specific service)
-// ==========================================
-export const updateXPRules = async (rules: any) => {
-  const { data, error } = await supabaseAdmin
-    .from('app_configs')
-    .upsert({ key: 'xp_rules', value: rules }, { onConflict: 'key' })
-    .select()
-    .single();
-
-  if (error) throw error;
-  await invalidatePublicContent();
-  return data;
-};
-
-// ==========================================
 // Emergency Flags (Kill Switches)
 // ==========================================
 export const getEmergencyFlags = async () => {

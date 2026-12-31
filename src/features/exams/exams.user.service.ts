@@ -4,6 +4,7 @@ import { GenerateExamDTO, SubmitHistoryDTO } from './exams.types';
 import { ATTEMPT_STATUS, isAttemptExpiredForAttempt } from './exam.timing';
 import { ExamAttemptError, ExamAttemptService, loadUserAccess } from './exam.attempt.service';
 import { notify, notifyXpAndProgression } from '../notifications/notifications.service';
+import { xpRuleAmount } from '../../lib/utils/xpRules';
 import {
   findOptionById,
   isAnswerCorrect,
@@ -62,7 +63,7 @@ export const calculateExamXP = async (
   const rules = await loadXpRules(trace);
 
   let xp = 20;
-  const perCorrect = Number(rules.per_correct_answer || 5);
+  const perCorrect = xpRuleAmount(rules, 'per_correct_answer', 5);
   xp += correctCount * perCorrect;
 
   if (totalQuestions > 0) {
