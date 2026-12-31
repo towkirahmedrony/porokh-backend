@@ -141,39 +141,63 @@ export class ProfileService {
       }
     }
 
-    // আগের প্রোফাইল চেক করা হচ্ছে এক্সপি রিওয়ার্ডের জন্য
-    const { data: oldProfile } = await supabase.from('profiles').select('avatar_url, institution, hsc_batch').eq('id', userId).single();
-    
     const { data: updated, error } = await supabase.from('profiles').update(safeUpdate).eq('id', userId).select().single();
     if (error) throw new Error(error.message);
 
-    // প্রোফাইল ১০০% সম্পন্ন হলে XP দেওয়ার লজিক
-    if (oldProfile && updated) {
-      const wasIncomplete = !oldProfile.avatar_url || !oldProfile.institution || !oldProfile.hsc_batch;
-      const isNowComplete = updated.avatar_url && updated.institution && updated.hsc_batch;
+    // প্রোফাইল সম্পন্ন হওয়ার XP একবারই। ক্লেইম ও পেআউট ডেটাবেসের একই UPDATE-এ
+    // হয়, তাই ফিল্ড মুছে আবার দেওয়া বা দুটি সমান্তরাল রিকোয়েস্ট দ্বিতীয়বার দেয় না।
+    const xpAwarded = await ProfileService.awardProfileCompletionXp(userId);
 
-      if (wasIncomplete && isNowComplete) {
-        const { data: configData } = await supabaseAdmin.from('app_configs').select('value').eq('key', 'xp_rules').maybeSingle();
-        const xpReward = (configData?.value as any)?.profile_completion || 50;
-        
-        const { error: xpErr } = await supabaseAdmin.rpc('update_user_progress', { p_user_id: userId, p_coins: 0, p_xp: xpReward });
-        if (!xpErr) {
-          // নোটিফিকেশন পাঠানোর ক্ষেত্রে error catch করা হলো যেন মেইন ফ্লো না ভাঙ্গে
-          void notifyXpAndProgression(userId, {
-            xp: xpReward,
-            reason: 'profile_completion',
-            title: { bn: 'প্রোফাইল সম্পন্ন হয়েছে! 🎉', en: 'Profile completed! 🎉' },
-            body: {
-              bn: `আপনার প্রোফাইলে প্রয়োজনীয় তথ্য যুক্ত করার জন্য আপনি পেয়েছেন ${xpReward} XP!`,
-              en: `You earned ${xpReward} XP for completing your profile.`,
-            },
-            actionLink: '/profile',
-            dedupeKey: `profile_completion:${userId}`,
-          });
-        }
-      }
+    if (xpAwarded > 0) {
+      // নোটিফিকেশন পাঠানোর ক্ষেত্রে error catch করা হলো যেন মেইন ফ্লো না ভাঙ্গে
+      void notifyXpAndProgression(userId, {
+        xp: xpAwarded,
+        reason: 'profile_completion',
+        title: { bn: 'প্রোফাইল সম্পন্ন হয়েছে! 🎉', en: 'Profile completed! 🎉' },
+        body: {
+          bn: `আপনার প্রোফাইলে প্রয়োজনীয় তথ্য যুক্ত করার জন্য আপনি পেয়েছেন ${xpAwarded} XP!`,
+          en: `You earned ${xpAwarded} XP for completing your profile.`,
+        },
+        actionLink: '/profile',
+        dedupeKey: `profile_completion:${userId}`,
+      });
     }
+
     return sanitizeProfileRecord(updated);
+  }
+
+  /**
+   * Claims the one-time profile-completion bonus and returns the XP actually
+   * granted (0 when the database refused the claim).
+   *
+   * The database decides: the timestamp and the XP are written in one UPDATE
+   * gated on the timestamp still being NULL. "Was incomplete, now complete" is
+   * NOT a claim — clearing avatar_url and setting it again used to repeat the
+   * award.
+   */
+  private static async awardProfileCompletionXp(userId: string): Promise<number> {
+    const { data: configData } = await supabaseAdmin
+      .from('app_configs')
+      .select('value')
+      .eq('key', 'xp_rules')
+      .maybeSingle();
+
+    // A configured 0 must stay 0, so only a non-finite value falls back.
+    const configured = Number((configData?.value as any)?.profile_completion);
+    const xpReward = Number.isFinite(configured) ? configured : 50;
+
+    const { data, error } = await supabaseAdmin.rpc('award_profile_completion_xp', {
+      p_user_id: userId,
+      p_xp: xpReward,
+    });
+
+    if (error) {
+      console.error('[profile] profile completion XP award failed:', error.message);
+      return 0;
+    }
+
+    const awarded = Number(data);
+    return Number.isFinite(awarded) && awarded > 0 ? awarded : 0;
   }
 
   static async updateThemePreference(userId: string, theme: unknown) {

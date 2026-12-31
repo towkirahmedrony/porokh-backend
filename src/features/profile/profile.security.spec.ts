@@ -4,29 +4,40 @@ import { createRequire } from 'node:module';
 
 type Row = Record<string, any>;
 
+const initialProfile = (): Row => ({
+  id: 'user-1',
+  full_name: 'Old Name',
+  avatar_url: 'https://cdn.example.com/a.png',
+  institution: 'School',
+  class_level: 'HSC',
+  total_xp: 100,
+  coin_balance: 5,
+  subscription_status: 'free',
+  account_status: 'active',
+  is_2fa_enabled: false,
+  profile_completion_awarded_at: null,
+  settings: { theme: 'dark', two_factor_secret: 'TOPSECRET' },
+});
+
 const state: {
   profile: Row;
   lastUpdate: Row | null;
   lastUpdateId: string | null;
   updateCalls: number;
 } = {
-  profile: {
-    id: 'user-1',
-    full_name: 'Old Name',
-    avatar_url: 'https://cdn.example.com/a.png',
-    institution: 'School',
-    class_level: 'HSC',
-    total_xp: 100,
-    coin_balance: 5,
-    subscription_status: 'free',
-    account_status: 'active',
-    is_2fa_enabled: false,
-    settings: { theme: 'dark', two_factor_secret: 'TOPSECRET' },
-  },
+  profile: initialProfile(),
   lastUpdate: null,
   lastUpdateId: null,
   updateCalls: 0,
 };
+
+// Mirrors the single-statement claim in award_profile_completion_xp().
+const completion = {
+  rpcCalls: 0,
+  awardedCount: 0,
+  awardedTotal: 0,
+};
+const notifications: Row[] = [];
 
 const createProfilesBuilder = () => {
   const filters: Record<string, any> = {};
@@ -56,10 +67,8 @@ const createProfilesBuilder = () => {
     single: async () => builder.resolve(),
     resolve: () => {
       if (updateMode) {
-        return {
-          data: { ...state.profile, ...(pendingUpdate || {}) },
-          error: null,
-        };
+        Object.assign(state.profile, pendingUpdate || {});
+        return { data: { ...state.profile }, error: null };
       }
 
       return { data: { ...state.profile }, error: null };
@@ -77,6 +86,9 @@ const fakeSupabase = {
   rpc: async () => ({ data: null, error: null }),
 };
 
+const isProfileComplete = (profile: Row): boolean =>
+  Boolean(profile.avatar_url && profile.institution && profile.hsc_batch);
+
 const fakeSupabaseAdmin = {
   from: (table: string) => ({
     select: () => ({
@@ -86,7 +98,28 @@ const fakeSupabaseAdmin = {
       }),
     }),
   }),
-  rpc: async () => ({ data: null, error: null }),
+  rpc: async (fn: string, args: Row = {}) => {
+    if (fn !== 'award_profile_completion_xp') return { data: null, error: null };
+
+    completion.rpcCalls += 1;
+
+    // Read and write with no await between them: the same atomicity the SQL
+    // `UPDATE ... WHERE profile_completion_awarded_at IS NULL` gives us.
+    const profile = state.profile;
+
+    if (profile.profile_completion_awarded_at || !isProfileComplete(profile)) {
+      return { data: 0, error: null };
+    }
+
+    const xp = Math.max(0, Math.trunc(Number(args.p_xp) || 0));
+
+    profile.profile_completion_awarded_at = new Date().toISOString();
+    profile.total_xp = Number(profile.total_xp || 0) + xp;
+    completion.awardedCount += 1;
+    completion.awardedTotal += xp;
+
+    return { data: xp, error: null };
+  },
 };
 
 const require = createRequire(__filename);
@@ -103,6 +136,11 @@ const stubModule = (relativePath: string, exports: unknown) => {
 
 stubModule('../../config/supabase', { supabase: fakeSupabase });
 stubModule('../../config/supabaseAdmin', { supabaseAdmin: fakeSupabaseAdmin });
+stubModule('../notifications/notifications.service', {
+  notifyXpAndProgression: async (_userId: string, options: Row) => {
+    notifications.push(options);
+  },
+});
 
 const { ProfileService } = require('./profile.service');
 const {
@@ -111,9 +149,14 @@ const {
 } = require('./profile.validation');
 
 beforeEach(() => {
+  state.profile = initialProfile();
   state.lastUpdate = null;
   state.lastUpdateId = null;
   state.updateCalls = 0;
+  completion.rpcCalls = 0;
+  completion.awardedCount = 0;
+  completion.awardedTotal = 0;
+  notifications.length = 0;
 });
 
 test('editable profile fields are allowed and sensitive fields are dropped', () => {
@@ -232,4 +275,67 @@ test('profile reads never expose the stored two-factor secret', async () => {
   const profile = await ProfileService.getProfileById('user-1');
   assert.equal('two_factor_secret' in (profile.settings as Row), false);
   assert.equal((profile.settings as Row).theme, 'dark');
+});
+
+const clearCompletionFields = () => {
+  state.profile.avatar_url = null;
+  state.profile.institution = null;
+  state.profile.hsc_batch = null;
+};
+
+const completeFields = {
+  avatar_url: 'https://cdn.example.com/a.png',
+  institution: 'School',
+  hsc_batch: '2027',
+};
+
+test('the first profile completion awards the bonus exactly once', async () => {
+  clearCompletionFields();
+
+  await ProfileService.updateProfile('user-1', completeFields);
+
+  assert.equal(completion.awardedCount, 1);
+  assert.equal(completion.awardedTotal, 50);
+  assert.ok(state.profile.profile_completion_awarded_at);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].xp, 50);
+});
+
+test('clearing and refilling a completion field awards nothing', async () => {
+  clearCompletionFields();
+
+  await ProfileService.updateProfile('user-1', completeFields);
+  assert.equal(completion.awardedTotal, 50);
+
+  await ProfileService.updateProfile('user-1', { avatar_url: '' });
+  assert.equal(completion.awardedTotal, 50);
+
+  await ProfileService.updateProfile('user-1', completeFields);
+
+  assert.equal(completion.awardedCount, 1);
+  assert.equal(completion.awardedTotal, 50);
+  assert.equal(notifications.length, 1);
+});
+
+test('two parallel completions credit the bonus only once', async () => {
+  clearCompletionFields();
+
+  await Promise.all([
+    ProfileService.updateProfile('user-1', completeFields),
+    ProfileService.updateProfile('user-1', completeFields),
+  ]);
+
+  assert.equal(completion.rpcCalls, 2);
+  assert.equal(completion.awardedCount, 1);
+  assert.equal(completion.awardedTotal, 50);
+  assert.equal(notifications.length, 1);
+});
+
+test('an incomplete profile is never awarded', async () => {
+  clearCompletionFields();
+
+  await ProfileService.updateProfile('user-1', { institution: 'School' });
+
+  assert.equal(completion.awardedCount, 0);
+  assert.equal(state.profile.profile_completion_awarded_at, null);
 });
