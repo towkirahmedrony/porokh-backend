@@ -237,11 +237,16 @@ export const resolveLevel = (
   const ordered = [...levels].sort((a, b) => a.min_xp - b.min_xp);
   const xp = Math.max(0, Math.trunc(totalXp));
 
+  // A ladder with a gap would match nothing here; fall back to the highest
+  // level the student has already reached instead of silently returning the
+  // first one. levelForXp() in notifications reads the same way.
   const current =
     ordered.find(
       (level) =>
         xp >= level.min_xp && (level.max_xp === null || xp <= level.max_xp)
-    ) ?? ordered[0];
+    ) ??
+    [...ordered].reverse().find((level) => xp >= level.min_xp) ??
+    ordered[0];
 
   const next = ordered.find((level) => level.min_xp > current.min_xp) ?? null;
 

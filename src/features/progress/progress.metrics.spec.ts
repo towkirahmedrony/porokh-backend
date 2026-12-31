@@ -261,6 +261,18 @@ test('level lookup honours the boundary and the next threshold', () => {
   assert.equal(negative?.id, 1);
 });
 
+test('a gap in the ladder falls back to the level already reached, not level 1', () => {
+  const gapped: ProgressLevelRow[] = [
+    { id: 1, name_bn: 'ক', name_en: 'A', min_xp: 0, max_xp: 200 },
+    { id: 2, name_bn: 'খ', name_en: 'B', min_xp: 201, max_xp: 999 },
+    // 1000..1499 is not covered by any row.
+    { id: 3, name_bn: 'গ', name_en: 'C', min_xp: 1500, max_xp: null },
+  ];
+
+  assert.equal(resolveLevel(1200, gapped)?.id, 2);
+  assert.equal(resolveLevel(1600, gapped)?.id, 3);
+});
+
 test('a user with attempts but no analyzable responses gets a subject mentor', () => {
   const snapshot = buildProgressSnapshot(
     baseInput({

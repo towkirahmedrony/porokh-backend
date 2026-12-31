@@ -88,25 +88,79 @@ export const reorderHomeGridsSchema = z
   })
   .strict();
 
-export const levelsSchema = z
+const levelRowSchema = z
   .object({
-    levels: z
-      .array(
-        z
-          .object({
-            id: z.number().int().positive().optional(),
-            name_bn: z.string().trim().min(1).max(100),
-            name_en: z.string().trim().min(1).max(100),
-            min_xp: z.number().int().min(0).max(100_000_000),
-            max_xp: z.union([z.number().int().min(0).max(100_000_000), z.null()]).optional(),
-            badge_url: z.union([httpUrl, z.null()]).optional(),
-          })
-          .strict()
-      )
-      .min(1)
-      .max(200),
+    id: z.number().int().positive().optional(),
+    name_bn: z.string().trim().min(1).max(100),
+    name_en: z.string().trim().min(1).max(100),
+    min_xp: z.number().int().min(0).max(100_000_000),
+    max_xp: z.union([z.number().int().min(0).max(100_000_000), z.null()]).optional(),
+    badge_url: z.union([httpUrl, z.null()]).optional(),
   })
   .strict();
+
+/**
+ * The ladder must be one continuous range that starts at 0 and ends open.
+ *
+ * A gap would make resolveLevel fall back to the wrong level, and two rows
+ * covering the same XP would make a student's level depend on row order. Only
+ * the final level may be open-ended.
+ */
+const levelsLadderSchema = z
+  .array(levelRowSchema)
+  .min(1)
+  .max(200)
+  .superRefine((levels, ctx) => {
+    const last = levels.length - 1;
+
+    levels.forEach((level, index) => {
+      const max = level.max_xp ?? null;
+
+      if (index === 0 && level.min_xp !== 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [0, 'min_xp'],
+          message: 'The first level must start at 0 XP',
+        });
+      }
+
+      if (index > 0) {
+        const previousMax = levels[index - 1].max_xp ?? null;
+
+        if (previousMax === null) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [index - 1, 'max_xp'],
+            message: 'Only the last level may have no maximum XP',
+          });
+        } else if (level.min_xp !== previousMax + 1) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [index, 'min_xp'],
+            message: 'Levels must cover a continuous XP range with no gaps or overlaps',
+          });
+        }
+      }
+
+      if (max === null) {
+        if (index !== last) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [index, 'max_xp'],
+            message: 'Only the last level may have no maximum XP',
+          });
+        }
+      } else if (max < level.min_xp) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [index, 'max_xp'],
+          message: 'max_xp must not be lower than min_xp',
+        });
+      }
+    });
+  });
+
+export const levelsSchema = z.object({ levels: levelsLadderSchema }).strict();
 
 /**
  * The only keys the platform reads. A key that is not here is not written by

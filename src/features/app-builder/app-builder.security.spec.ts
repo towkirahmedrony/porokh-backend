@@ -338,6 +338,54 @@ test('a configured zero XP rule is saved as zero, not replaced by the default', 
   });
 });
 
+test('a contiguous level ladder that starts at 0 and ends open is accepted', async () => {
+  const response = await request('PUT', '/api/v1/app-builder/levels', {
+    token: ADMIN_TOKEN,
+    body: {
+      levels: [
+        { name_bn: 'ক', name_en: 'A', min_xp: 0, max_xp: 200, badge_url: null },
+        { name_bn: 'খ', name_en: 'B', min_xp: 201, max_xp: null, badge_url: null },
+      ],
+    },
+  });
+
+  assert.equal(response.status, 200, 'a valid ladder must still save');
+});
+
+test('a level ladder with a gap, overlap, non-zero start or open middle is rejected', async () => {
+  const badLadders = [
+    // gap: 201..299 is covered by nothing
+    [
+      { name_bn: 'ক', name_en: 'A', min_xp: 0, max_xp: 200 },
+      { name_bn: 'খ', name_en: 'B', min_xp: 300, max_xp: null },
+    ],
+    // overlap: both rows end/begin at 200
+    [
+      { name_bn: 'ক', name_en: 'A', min_xp: 0, max_xp: 200 },
+      { name_bn: 'খ', name_en: 'B', min_xp: 200, max_xp: null },
+    ],
+    // does not start at 0
+    [
+      { name_bn: 'ক', name_en: 'A', min_xp: 1, max_xp: 200 },
+      { name_bn: 'খ', name_en: 'B', min_xp: 201, max_xp: null },
+    ],
+    // open-ended in the middle
+    [
+      { name_bn: 'ক', name_en: 'A', min_xp: 0, max_xp: null },
+      { name_bn: 'খ', name_en: 'B', min_xp: 201, max_xp: null },
+    ],
+  ];
+
+  for (const levels of badLadders) {
+    const response = await request('PUT', '/api/v1/app-builder/levels', {
+      token: ADMIN_TOKEN,
+      body: { levels },
+    });
+
+    assert.equal(response.status, 400, JSON.stringify(levels));
+  }
+});
+
 test('anonymous callers cannot delete banners', async () => {
   const response = await request('DELETE', '/api/v1/app-builder/banners/banner-1');
 
