@@ -89,6 +89,16 @@ export const resolveChatSubject = (
 };
 
 /**
+ * Subject used for the UI context on this turn: the student's own selection,
+ * or the subject the open chat was started with when the app sends none, so a
+ * follow-up inside that chat keeps its subject.
+ */
+export const resolveFollowUpSubjectId = (
+  selectedSubjectId: string | null,
+  sessionSubjectId?: string | null,
+): string | null => selectedSubjectId ?? (sessionSubjectId || null);
+
+/**
  * Kado failure -> the status and Bangla (or English) text a student sees.
  *
  * A provider 401/403 is a server-side key or workspace problem, so it is
@@ -200,12 +210,61 @@ const NEEDS_CURRENT_INFO_BN = /(আজ|এই\s*বছর|এ\s*বছর|সা
 const STABLE_KNOWLEDGE = /\b(definition|define|what\s+is|what\s+are|what\s+does|difference\s+between|explain|derivation|derive|prove|formula|solve|calculate|meaning\s+of|why\s+does|how\s+does|example\s+of|chapter)\b/i;
 const STABLE_KNOWLEDGE_BN = /(সংজ্ঞা|কাকে\s*বলে|ব্যাখ্যা|পার্থক্য|সূত্র|প্রমাণ|সমাধান|উদাহরণ|অধ্যায়|অধ্যায়)/;
 
-export const chooseWebSearch = (message: string): 'auto' | 'off' => {
+/** The student asks for a lookup outright, so search stays available. */
+const ASKS_TO_SEARCH = /\b(search|look\s+up|google|find\s+online)\b/i;
+const ASKS_TO_SEARCH_BN = /(খুঁজে|খুজে|সার্চ|অনুসন্ধান|ঘেঁটে)/;
+
+export const chooseWebSearch = (
+  message: string,
+  history: { role: string; content: string }[] = [],
+): 'auto' | 'off' => {
   const text = message.trim();
   if (text.length === 0) return 'auto';
+  // An outright request to look something up overrides every other rule.
+  if (ASKS_TO_SEARCH.test(text) || ASKS_TO_SEARCH_BN.test(text)) return 'auto';
   if (NEEDS_CURRENT_INFO.test(text) || NEEDS_CURRENT_INFO_BN.test(text)) return 'auto';
   if (STABLE_KNOWLEDGE.test(text) || STABLE_KNOWLEDGE_BN.test(text)) return 'off';
+  // A short follow-up ("এটা আরও বুঝিয়ে বলো") names no topic of its own, so it
+  // inherits the search decision of the last user question that did.
+  const previousUser = [...history]
+    .reverse()
+    .find((m) => m.role === 'user' && typeof m.content === 'string' && m.content.trim().length > 0);
+  if (previousUser) {
+    const topic = previousUser.content;
+    if (NEEDS_CURRENT_INFO.test(topic) || NEEDS_CURRENT_INFO_BN.test(topic)) return 'auto';
+    if (STABLE_KNOWLEDGE.test(topic) || STABLE_KNOWLEDGE_BN.test(topic)) return 'off';
+  }
   return 'auto';
+};
+
+/** Stored content of an image-only user turn (see chatWithAiService). */
+const IMAGE_ONLY_MARKERS = new Set(['[ছবি]', '[image]']);
+/**
+ * What the model sees instead of a stored image marker: the photo itself is not
+ * re-sent (Kado takes inline data URLs only), but the turn is kept so the
+ * discussion around it does not lose its place.
+ */
+const IMAGE_TURN_MARKER = '[Student attached an image in this earlier turn]';
+
+export const isStoredImageMarker = (content: string): boolean =>
+  IMAGE_ONLY_MARKERS.has(content.trim());
+
+/**
+ * Chronological order for chat rows. Both rows of one turn are inserted in a
+ * single batch, so created_at can be identical while id is a random uuid:
+ * within the same timestamp a user turn always precedes its answer.
+ */
+export const compareChatMessages = (
+  a: { id?: string | null; role?: string | null; created_at?: string | null },
+  b: { id?: string | null; role?: string | null; created_at?: string | null },
+): number => {
+  const aAt = String(a.created_at ?? '');
+  const bAt = String(b.created_at ?? '');
+  if (aAt !== bAt) return aAt < bAt ? -1 : 1;
+  if (a.role !== b.role) return a.role === 'user' ? -1 : 1;
+  const aId = String(a.id ?? '');
+  const bId = String(b.id ?? '');
+  return aId < bId ? -1 : aId > bId ? 1 : 0;
 };
 
 export interface ChatWithAiOptions {
@@ -283,31 +342,51 @@ export const chatWithAiService = async (
     | null;
   const subject = resolveChatSubject(safeSubjectId, subjectData, language);
   const hasSubject = subject.subjectId !== null;
-  const subjectName = subject.subjectName;
 
   // Session ownership: a sessionId only counts when it belongs to this user. Otherwise start fresh
   // (never read or write another student's session).
   let history: { role: 'user' | 'assistant'; content: string }[] = [];
   const ownedRow = (ownedSession?.data ?? null) as { id: string; subject_id?: string | null } | null;
+
+  // A follow-up inside an existing chat keeps the subject the chat was started
+  // with: the app sends subjectId null once the student clears the picker.
+  let subjectName = subject.subjectName;
+  const sessionSubjectId = !hasSubject ? resolveFollowUpSubjectId(safeSubjectId, ownedRow?.subject_id) : null;
+  if (sessionSubjectId) {
+    const { data: sessionSubject } = await supabase
+      .from('subjects')
+      .select('name_en, name_bn')
+      .eq('id', sessionSubjectId)
+      .maybeSingle();
+    subjectName = resolveChatSubject(
+      sessionSubjectId,
+      (sessionSubject ?? null) as { name_en?: string | null; name_bn?: string | null } | null,
+      language,
+    ).subjectName;
+  }
+
   if (ownedRow) {
     const { data: rows, error: histError } = await supabase
       .from('ai_chat_messages')
-      .select('role, content')
+      .select('id, role, content, created_at')
       .eq('session_id', ownedRow.id)
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: false })
-      // Eight messages (four exchanges) is what the agent forwards anyway; the
+      // Twenty messages (ten exchanges) is what the agent forwards anyway; the
       // rest was fetched, trimmed and paid for as prompt tokens.
-      .limit(8);
+      .order('created_at', { ascending: false })
+      .limit(20);
     if (histError) logger.error('Error loading AI chat history:', histError);
     history = [...(rows ?? [])]
-      .reverse()
+      .sort(compareChatMessages)
       .filter((r) => r.role === 'user' || r.role === 'assistant')
-      .map((r) => ({ role: r.role as 'user' | 'assistant', content: String(r.content ?? '') }))
-      // History photos are not re-sent (Kado takes inline data URLs only), so a
-      // stored image marker would read as the student's question. Drop it;
-      // buildAgentHistory keeps the history starting with a real user turn.
-      .filter((r) => !(r.role === 'user' && (r.content.trim() === '[ছবি]' || r.content.trim() === '[image]')));
+      .map((r) => ({
+        role: r.role as 'user' | 'assistant',
+        // An earlier photo turn keeps its place as a plain marker instead of
+        // being dropped, so the turns around it are not merged together.
+        content:
+          r.role === 'user' && isStoredImageMarker(String(r.content ?? ''))
+            ? IMAGE_TURN_MARKER
+            : String(r.content ?? ''),
+      }));
   }
 
   // Durable image URLs are stored with the user message, separate from the
@@ -387,6 +466,11 @@ export const chatWithAiService = async (
     usage?: { promptTokenCount?: number; candidatesTokenCount?: number },
   ): Promise<void> => {
     if (!activeSessionId) return;
+    const userAt = new Date();
+    // The pair is one batch insert, so a shared created_at would leave their
+    // order to a random uuid on reload. One millisecond apart keeps the user
+    // turn strictly before its answer.
+    const assistantAt = new Date(userAt.getTime() + 1);
     const writes: Promise<unknown>[] = [
       Promise.resolve(
         supabase.from('ai_chat_messages').insert([
@@ -395,6 +479,7 @@ export const chatWithAiService = async (
             content: historyMessage,
             role: 'user',
             images: storedImages as unknown as Json,
+            created_at: userAt.toISOString(),
           },
           {
             session_id: activeSessionId,
@@ -402,23 +487,29 @@ export const chatWithAiService = async (
             role: 'assistant',
             prompt_tokens: usage?.promptTokenCount || 0,
             completion_tokens: usage?.candidatesTokenCount || 0,
+            created_at: assistantAt.toISOString(),
           },
         ]),
       ),
     ];
-    // A fresh session already carries this subject, so it is only written
-    // when the student switched subject inside an existing chat.
-    if (ownedRow && subject.subjectId && ownedRow.subject_id !== subject.subjectId) {
-      writes.push(
-        Promise.resolve(
-          supabase
-            .from('ai_chat_sessions')
-            .update({ subject_id: subject.subjectId, last_active_at: new Date().toISOString() })
-            .eq('id', activeSessionId)
-            .eq('user_id', userId),
-        ),
-      );
-    }
+    // Every turn touches the session, so the chat list sorts by the latest
+    // reply rather than by the last time the student changed subject. A fresh
+    // session already carries this subject, so subject_id is only written when
+    // the student switched subject inside an existing chat.
+    writes.push(
+      Promise.resolve(
+        supabase
+          .from('ai_chat_sessions')
+          .update({
+            last_active_at: new Date().toISOString(),
+            ...(ownedRow && subject.subjectId && ownedRow.subject_id !== subject.subjectId
+              ? { subject_id: subject.subjectId }
+              : {}),
+          })
+          .eq('id', activeSessionId)
+          .eq('user_id', userId),
+      ),
+    );
     await Promise.all(writes);
   };
 
@@ -438,9 +529,9 @@ export const chatWithAiService = async (
       message: modelMessage,
       language,
       baseSystemPrompt: config.system_prompt,
-      subjectHint: subject.subjectName ? 'The currently selected subject is ' + subject.subjectName : null,
+      subjectHint: subjectName ? 'The currently selected subject is ' + subjectName : null,
       images: imageDataUrls,
-      ...(chooseWebSearch(trimmedMessage) === 'off' ? { webSearch: 'off' as const } : {}),
+      ...(chooseWebSearch(trimmedMessage, history) === 'off' ? { webSearch: 'off' as const } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.onDelta ? { onDelta: options.onDelta } : {}),
       ...(options.onInterrupted ? { onInterrupted: options.onInterrupted } : {}),

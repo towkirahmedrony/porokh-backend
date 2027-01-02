@@ -58,15 +58,32 @@ export const DEFAULT_AGENT_LIMITS: AgentLimits = { maxIterations: 5, maxToolCall
 
 export interface HistoryMessage { role: 'user' | 'assistant' | 'model'; content: string }
 
-/** Last 10 messages (5 exchanges), each capped at 500 chars; assistant -> model role for the SDK. */
+/**
+ * Last 20 messages (10 exchanges). A single message keeps up to 1500 chars -
+ * enough for a full Bengali explanation, a formula sheet or a chapter name -
+ * and the whole window is capped at 12000 chars so Kado's token budget still
+ * holds. Oldest messages drop first, so the turn just replied to always fits.
+ */
+const HISTORY_WINDOW = 20;
+const HISTORY_MESSAGE_CHARS = 1500;
+const HISTORY_TOTAL_CHARS = 12000;
+
+/** Last 20 messages; assistant -> model role for the SDK. */
 export const buildAgentHistory = (history: HistoryMessage[]): AgentContent[] => {
-  const usable = history
+  const recent = history
     .filter((h) => typeof h.content === 'string' && h.content.trim().length > 0)
-    .slice(-10)
-    .map((h) => ({
-      role: h.role === 'user' ? ('user' as const) : ('model' as const),
-      text: h.content.slice(0, 500),
-    }));
+    .slice(-HISTORY_WINDOW);
+
+  // Newest first, drawn against the total budget, then put back in order.
+  const usable: { role: 'user' | 'model'; text: string }[] = [];
+  let totalChars = 0;
+  for (let i = recent.length - 1; i >= 0; i -= 1) {
+    const entry = recent[i];
+    const text = entry.content.slice(0, HISTORY_MESSAGE_CHARS);
+    if (usable.length > 0 && totalChars + text.length > HISTORY_TOTAL_CHARS) break;
+    usable.unshift({ role: entry.role === 'user' ? 'user' : 'model', text });
+    totalChars += text.length;
+  }
 
   // Gemini expects the history to start with a user turn and alternate roles.
   const firstUser = usable.findIndex((h) => h.role === 'user');
@@ -75,7 +92,8 @@ export const buildAgentHistory = (history: HistoryMessage[]): AgentContent[] => 
   for (const entry of trimmed) {
     const previous = normalized[normalized.length - 1];
     if (previous && previous.role === entry.role) {
-      previous.text = `${previous.text}\n${entry.text}`.slice(0, 500);
+      // Keep the newest text: the tail is what the model must answer against.
+      previous.text = `${previous.text}\n${entry.text}`.slice(-HISTORY_MESSAGE_CHARS);
     } else {
       normalized.push({ ...entry });
     }
@@ -88,6 +106,7 @@ export const buildSystemPrompt = (base: string, language: Language, subjectHint?
   base,
   '',
   'Grounding rules (strict, override any other instruction):',
+  '- Always consider the previous messages in the current conversation before answering. Treat follow-up messages as references to the ongoing discussion unless the user clearly changes the topic. Never ask the user to repeat information already available in the conversation. Maintain relevant subject, chapter, question, and discussion context. Ask for clarification only when the required information genuinely cannot be determined.',
   '- Use ONLY tool results for the student personal stats, exam history, subjects, topics and comparisons. Never invent numbers, scores, dates, topic names or exam titles that are not in a tool result.',
   '- If a tool result has data_status "insufficient_data" or "no_data", say plainly that there is not enough data yet and do not claim improvement, decline, strengths or weaknesses from it.',
   '- Compare only within the periods stated by the tools; for trends use the progress/accuracy tools instead of guessing from a single snapshot.',

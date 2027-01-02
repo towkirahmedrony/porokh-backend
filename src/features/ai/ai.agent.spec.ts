@@ -192,19 +192,39 @@ test('a throwing tool is reported to the model and the turn continues', async ()
   assert.ok(!JSON.stringify(fed).includes('secret'), 'raw error text never reaches the model');
 });
 
-test('history builder keeps the last 10 messages, maps roles and truncates each', () => {
-  const history = Array.from({ length: 12 }, (_, i) => ({
+test('history builder keeps the last 20 messages and maps roles', () => {
+  const history = Array.from({ length: 22 }, (_, i) => ({
     role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
-    content: 'm' + i + 'x'.repeat(600),
+    content: 'm' + i,
   }));
   const built = agent.buildAgentHistory(history);
 
-  assert.equal(built.length, 10);
+  assert.equal(built.length, 20);
   assert.equal(built[0].parts[0].text!.startsWith('m2'), true);
   assert.equal(built.at(-1)!.role, 'model');
   assert.equal(built[1].role, 'model');
   assert.equal(built[0].role, 'user');
-  assert.equal(built[0].parts[0].text!.length, 500);
+});
+
+test('history builder caps each message at 1500 chars and the window at 12000', () => {
+  const one = agent.buildAgentHistory([{ role: 'assistant', content: 'x'.repeat(4000) }]);
+  assert.deepEqual(one, [], 'an assistant-only history is dropped, not truncated');
+
+  const capped = agent.buildAgentHistory([
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: 'x'.repeat(4000) },
+  ]);
+  assert.equal(capped[1].parts[0].text!.length, 1500);
+
+  // 30 long messages cannot all fit, so the oldest drop and the newest stay.
+  const bulk = Array.from({ length: 30 }, (_, i) => ({
+    role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+    content: `m${i}-` + 'y'.repeat(1200),
+  }));
+  const built = agent.buildAgentHistory(bulk);
+  assert.ok(built.length < 20, 'the total character budget bounds the window');
+  assert.equal(built.at(-1)!.parts[0].text!.startsWith('m29-'), true, 'the newest message always survives');
+  assert.ok(built[0].role === 'user', 'the trimmed window still starts on a user turn');
 });
 
 test('system prompt carries the grounding rules and language instruction', () => {
@@ -474,4 +494,297 @@ test('onDelta streams model turns so text arrives before the reply completes', a
   assert.equal(result.reply, 'Final answer');
   assert.equal(typeof capture[0].onDelta, 'function');
   assert.equal(typeof capture[1].onDelta, 'function');
+});
+
+// ---- same-conversation context continuity regression tests ----
+
+const CONTINUITY_RULE =
+  'Always consider the previous messages in the current conversation before answering.';
+const CHAPTER_QUESTION = 'HSC রসায়ন ১ম পত্র অধ্যায় ২ এর সূত্রগুলো বলো';
+const CHAPTER_ANSWER = 'HSC Chemistry 1st Paper, Chapter 2: লঘুঘনত্ব, মোল, normality ইত্যাদির সূত্র।';
+const HSC_FOLLOW_UP = 'তাহলে এইচএসসি বইয়ের থেকে খুঁজে বের করে দেখাও';
+
+test('regression: the HSC Chemistry follow-up reaches the model with the whole conversation', async () => {
+  const capture: any[] = [];
+  const { executeTool } = recorder();
+  const model = scriptedModel([responseOf({ text: 'উত্তর' })], capture);
+
+  await agent.runAgentTurn(
+    turn(
+      {
+        model,
+        executeTool,
+        language: 'bn',
+        history: [
+          { role: 'user', content: CHAPTER_QUESTION },
+          { role: 'assistant', content: CHAPTER_ANSWER },
+        ],
+        message: HSC_FOLLOW_UP,
+      },
+      executeTool,
+    ),
+  );
+
+  const request = capture[0];
+  assert.ok(request.systemInstruction.includes(CONTINUITY_RULE), 'the follow-up rule is in the system prompt');
+  assert.ok(request.systemInstruction.includes('Never ask the user to repeat information already available'));
+  assert.equal(request.contents[0].parts[0].text, CHAPTER_QUESTION);
+  assert.equal(request.contents[1].parts[0].text, CHAPTER_ANSWER);
+  assert.equal(request.contents.at(-1).parts.at(-1).text, HSC_FOLLOW_UP);
+  assertAlternatingRoles(request.contents);
+});
+
+test('regression: follow-up pronoun references are answered against the earlier turns', async () => {
+  const { executeTool } = recorder();
+
+  for (const followUp of ['এটা বুঝিয়ে দাও', 'ওটা আরেকবার বলো', 'আগেরটা মনে করাও', 'সেটা কীভাবে হয়?', 'আরও বুঝিয়ে বলো']) {
+    const capture: any[] = [];
+    const model = scriptedModel([responseOf({ text: 'ok' })], capture);
+
+    await agent.runAgentTurn(
+      turn(
+        {
+          model,
+          executeTool,
+          language: 'bn',
+          history: [
+            { role: 'user', content: CHAPTER_QUESTION },
+            { role: 'assistant', content: CHAPTER_ANSWER },
+          ],
+          message: followUp,
+        },
+        executeTool,
+      ),
+    );
+
+    const request = capture.at(-1);
+    assert.ok(request.systemInstruction.includes('Treat follow-up messages as references to the ongoing discussion'), followUp);
+    assert.ok(JSON.stringify(request.contents).includes(CHAPTER_QUESTION), followUp);
+    assert.equal(request.contents.at(-1).parts.at(-1).text, followUp);
+  }
+});
+
+test('regression: long messages are kept well past the old 500-char cut', () => {
+  const longAnswer = 'ক'.repeat(1200);
+  const built = agent.buildAgentHistory([
+    { role: 'user', content: 'সূত্রগুলো বলো' },
+    { role: 'assistant', content: longAnswer },
+  ]);
+
+  assert.equal(built[1].parts[0].text, longAnswer, 'a full Bengali explanation survives intact');
+});
+
+test('regression: merging consecutive same-role turns keeps the newest text', () => {
+  const older = 'পুরনো কথা '.repeat(200);
+  const newest = 'সর্বশেষ প্রশ্ন';
+  const built = agent.buildAgentHistory([
+    { role: 'user', content: 'first' },
+    { role: 'assistant', content: 'answer' },
+    { role: 'user', content: older },
+    { role: 'user', content: newest },
+  ]);
+
+  const merged = built.at(-1)!.parts[0].text!;
+  assert.ok(merged.endsWith(newest), 'the newest message is not sliced away by the merge');
+  assert.ok(merged.length <= 1500);
+});
+
+test('regression: the history window now covers 20 messages', () => {
+  const history = Array.from({ length: 24 }, (_, i) => ({
+    role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+    content: 'm' + i,
+  }));
+  const built = agent.buildAgentHistory(history);
+
+  assert.equal(built.length, 20);
+  assert.equal(built[0].parts[0].text, 'm4');
+  assert.equal(built.at(-1)!.parts[0].text, 'm23');
+});
+
+test('regression: same-timestamp rows always order user before assistant', async () => {
+  const service = await import('./ai.service');
+  const sameTime = '2026-12-24 10:00:00';
+  const rows = [
+    // The assistant id sorts first, so an id tie-break alone would put the
+    // answer above the question it belongs to.
+    { id: 'aaa-assistant', role: 'assistant', content: 'answer', created_at: sameTime },
+    { id: 'zzz-user', role: 'user', content: 'question', created_at: sameTime },
+  ];
+
+  assert.deepEqual([...rows].sort(service.compareChatMessages).map((r) => r.role), ['user', 'assistant']);
+  assert.deepEqual([...rows].reverse().sort(service.compareChatMessages).map((r) => r.role), ['user', 'assistant']);
+
+  const earlier = { id: 'zzz', role: 'assistant', content: 'old', created_at: '2026-12-24 09:00:00' };
+  assert.deepEqual([rows[1], earlier].sort(service.compareChatMessages).map((r) => r.content), ['old', 'question']);
+});
+
+test('regression: a follow-up without subjectId keeps the session subject', async () => {
+  const service = await import('./ai.service');
+
+  assert.equal(service.resolveFollowUpSubjectId(null, 'subject-1'), 'subject-1');
+  assert.equal(service.resolveFollowUpSubjectId(undefined as any, 'subject-1'), 'subject-1');
+  assert.equal(service.resolveFollowUpSubjectId(null, ''), null);
+  assert.equal(service.resolveFollowUpSubjectId(null, null), null);
+  assert.equal(service.resolveFollowUpSubjectId('subject-2', 'subject-1'), 'subject-2', 'an explicit pick still wins');
+});
+
+test('regression: an image-only turn is kept as a marker instead of dropped', async () => {
+  const service = await import('./ai.service');
+
+  assert.equal(service.isStoredImageMarker('[ছবি]'), true);
+  assert.equal(service.isStoredImageMarker(' [image] '), true);
+  assert.equal(service.isStoredImageMarker('এই ছবিতে কী আছে?'), false);
+});
+
+test('regression: an explicit search request keeps web search on', async () => {
+  const service = await import('./ai.service');
+  const stable = [{ role: 'user', content: 'সংজ্ঞা দাও' }];
+
+  assert.equal(service.chooseWebSearch('সংজ্ঞা দাও'), 'off');
+  assert.equal(service.chooseWebSearch(HSC_FOLLOW_UP), 'auto', 'a lookup request re-enables search');
+  assert.equal(service.chooseWebSearch('explain the chapter'), 'off');
+  assert.equal(service.chooseWebSearch('এটা আরও বুঝিয়ে বলো'), 'auto', 'unchanged for an unknown follow-up');
+  assert.equal(service.chooseWebSearch('আরও বলো', stable), 'off', 'a follow-up inherits a stable-knowledge topic');
+  assert.equal(service.chooseWebSearch('আরও বলো', [{ role: 'user', content: 'আজকের খবর কী?' }]), 'auto');
+});
+
+type StubQuery = { table: string; ops: string[] };
+
+/** Minimal thenable stand-in for a supabase client, so the service path runs offline. */
+const stubSupabase = (handler: (q: StubQuery) => { data: unknown; error: unknown }) => {
+  const queries: StubQuery[] = [];
+  const from = (table: string) => {
+    const q: StubQuery = { table, ops: [] };
+    queries.push(q);
+    const respond = () => Promise.resolve(handler(q));
+    const chain: any = {
+      select: () => chain,
+      insert: () => { q.ops.push('insert'); return chain; },
+      update: (payload: unknown) => { q.ops.push('update'); q.ops.push(JSON.stringify(payload)); return chain; },
+      delete: () => { q.ops.push('delete'); return chain; },
+      eq: (col: string, val: unknown) => { q.ops.push(`eq:${col}=${String(val)}`); return chain; },
+      order: () => chain,
+      limit: () => chain,
+      maybeSingle: () => respond(),
+      single: () => respond(),
+      then: (res: any, rej: any) => respond().then(res, rej),
+    };
+    return chain;
+  };
+  return { client: { from }, queries };
+};
+
+const kadoReply = (content: string) => ({
+  ok: true,
+  status: 200,
+  headers: { get: () => null },
+  json: async () => ({
+    choices: [{ message: { content } }],
+    usage: { prompt_tokens: 5, completion_tokens: 7, total_tokens: 12 },
+  }),
+});
+
+/** Runs one chat turn through the real service with the database and Kado stubbed. */
+const runStubbedChat = async (opts: {
+  userId: string;
+  sessionId: string | null;
+  message: string;
+  subjectId?: string | null;
+  session?: { id: string; subject_id: string | null } | null;
+  rows?: unknown[];
+}) => {
+  const service = await import('./ai.service');
+  const supabaseModule = await import('../../config/supabase');
+  const stub = stubSupabase((q) => {
+    if (q.table === 'ai_prompts_config') return { data: null, error: null };
+    if (q.table === 'subjects') return { data: { name_en: 'Chemistry', name_bn: 'রসায়ন' }, error: null };
+    if (q.table === 'ai_chat_sessions') {
+      if (q.ops.includes('insert')) return { data: { id: 'new-session' }, error: null };
+      return { data: opts.session ?? null, error: null };
+    }
+    if (q.table === 'ai_chat_messages') return { data: opts.rows ?? [], error: null };
+    return { data: null, error: null };
+  });
+
+  const originalFrom = supabaseModule.supabase.from;
+  const originalFetch = globalThis.fetch;
+  const requests: Array<{ body: any; headers: Record<string, string> }> = [];
+  process.env.KADO_API_KEY = process.env.KADO_API_KEY || 'test-kado-key';
+  (supabaseModule.supabase as any).from = stub.client.from;
+  globalThis.fetch = (async (_url: string, init: any) => {
+    requests.push({ body: JSON.parse(String(init?.body ?? '{}')), headers: (init?.headers ?? {}) as Record<string, string> });
+    return kadoReply('উত্তর') as unknown as Response;
+  }) as any;
+
+  try {
+    const result = await service.chatWithAiService(opts.userId, opts.sessionId, opts.message, opts.subjectId ?? null, 'bn');
+    return { result, requests, queries: stub.queries };
+  } finally {
+    (supabaseModule.supabase as any).from = originalFrom;
+    globalThis.fetch = originalFetch;
+  }
+};
+
+test('regression: the whole thread reaches Kado in order, with a photo turn kept as a marker', async () => {
+  const sameTime = '2026-12-24 10:00:00';
+  const rows = [
+    { id: 'aaa-assistant', role: 'assistant', content: CHAPTER_ANSWER, created_at: sameTime },
+    { id: 'zzz-user', role: 'user', content: CHAPTER_QUESTION, created_at: sameTime },
+    { id: 'img-user', role: 'user', content: '[ছবি]', created_at: '2026-12-24 10:05:00' },
+    { id: 'img-assistant', role: 'assistant', content: 'ছবিটির উত্তর', created_at: '2026-12-24 10:05:01' },
+  ];
+
+  const { requests } = await runStubbedChat({
+    userId: 'student-a',
+    sessionId: 'session-1',
+    message: HSC_FOLLOW_UP,
+    session: { id: 'session-1', subject_id: 'subject-1' },
+    rows,
+  });
+
+  assert.equal(requests.length, 1, 'one model turn, no retries');
+  const messages = requests[0].body.messages as Array<{ role: string; content: string }>;
+  const flat = JSON.stringify(messages);
+
+  assert.equal(messages[0].role, 'system');
+  assert.ok(messages[0].content.includes(CONTINUITY_RULE), 'the continuity rule is forwarded');
+  assert.ok(messages[0].content.includes('রসায়ন'), 'the session subject is used when subjectId is null');
+  assert.ok(flat.includes('[Student attached an image in this earlier turn]'), 'the photo turn is kept as a marker');
+  assert.ok(!messages.some((m) => m.content === '[ছবি]'), 'the raw stored marker is never sent as a question');
+  assert.ok(flat.indexOf(CHAPTER_QUESTION) < flat.indexOf(CHAPTER_ANSWER), 'the question precedes its answer');
+  assert.equal(messages.at(-1)!.content, HSC_FOLLOW_UP, 'the newest question is last');
+  assert.equal(
+    requests[0].headers['x-kado-web-search'],
+    undefined,
+    'a follow-up that asks to look something up keeps web search available',
+  );
+});
+
+test('regression: a session owned by another student is never read', async () => {
+  const service = await import('./ai.service');
+  const supabaseModule = await import('../../config/supabase');
+  const stub = stubSupabase((q) => {
+    if (q.table === 'ai_chat_messages') return { data: [], error: null };
+    return { data: null, error: null };
+  });
+
+  const originalFrom = supabaseModule.supabase.from;
+  const originalFetch = globalThis.fetch;
+  process.env.KADO_API_KEY = process.env.KADO_API_KEY || 'test-kado-key';
+  (supabaseModule.supabase as any).from = stub.client.from;
+  globalThis.fetch = (async () => kadoReply('উত্তর') as unknown as Response) as any;
+
+  try {
+    await service.chatWithAiService('student-b', 'session-of-student-a', 'এটা আরও বুঝিয়ে বলো', null, 'bn');
+  } finally {
+    (supabaseModule.supabase as any).from = originalFrom;
+    globalThis.fetch = originalFetch;
+  }
+
+  const messageQueries = stub.queries.filter((q) => q.table === 'ai_chat_messages');
+  assert.equal(messageQueries.length, 0, 'no history is read when the session is not owned');
+  assert.ok(
+    stub.queries.some((q) => q.ops.includes('eq:user_id=student-b')),
+    'every session query is scoped to the calling student',
+  );
 });
